@@ -11,8 +11,12 @@ import { listTeams, pendingOwnerSays, readChannel, teamJobIds } from '../core/te
 import { reasonText } from '../core/team-text.ts';
 import { readTeamOrThrow, tryTeam } from './team.ts';
 import { localTime, table, statusTable } from './format.ts';
+import { forwardStatus, parseRemoteId, remoteInboxRows, remoteStatusLines, waitMixed } from './machines.ts';
 
 export async function status(id?: string, all = false) {
+  // 带电脑名的编号先认（小队编号里没有冒号，拿去当小队查会报名字不合法）。
+  const ref = id ? parseRemoteId(id) : undefined;
+  if (ref) { await forwardStatus(ref); return; }
   if (id && await tryTeam(id)) {
     const jobs: Job[] = [];
     const team = await readTeamOrThrow(id);
@@ -25,7 +29,10 @@ export async function status(id?: string, all = false) {
   }
   const jobs = await selectJobs(id, all);
   await reconcileSafely();
-  console.log(statusTable(jobs));
+  // 不带编号时，把各台电脑上“从这台派去的”活合进来（多台电脑开着才去问）。
+  const remote = id ? { jobs: [], notes: [] } : await remoteStatusLines();
+  console.log(statusTable([...jobs, ...remote.jobs]));
+  for (const note of remote.notes) console.log(note);
 }
 // 退出码：0 活都做完了，1 有出错或失联的，3 主人有新动作（负责人先处理再接着 wait）。
 export const OWNER_EXIT = 3;
@@ -40,9 +47,22 @@ export function describeAction(a: OwnerAction) {
 // 可以一次等几个任务号或批号：全部结束才返回，期间主人有新动作就提前叫醒。小队只能单独等。
 export async function wait(id: string | string[], io?: WaitIO) {
   const ids = typeof id === 'string' ? [id] : id;
-  if (ids.length === 1 && await tryTeam(ids[0])) return waitTeam(ids[0], io);
-  for (const one of ids) if (ids.length > 1 && await tryTeam(one)) throw new Error(`${one} 是小队，小队要单独等：xagents wait ${one}`);
+  // 带电脑名的编号先认出来，只拿本机的去当小队查。
+  const remote = ids.map(one => parseRemoteId(one));
+  if (ids.length === 1 && !remote[0] && await tryTeam(ids[0])) return waitTeam(ids[0], io);
+  for (const [i, one] of ids.entries()) if (ids.length > 1 && !remote[i] && await tryTeam(one)) throw new Error(`${one} 是小队，小队要单独等：xagents wait ${one}`);
   const again = `xagents wait ${ids.join(' ')}`;
+  if (remote.some(Boolean)) {
+    const mixed = await waitMixed(ids.filter((_, i) => !remote[i]), remote.filter(r => r !== undefined));
+    if (mixed.reason === 'owner') {
+      console.log(`主人有新的动作，先处理再接着等：\n${mixed.fresh.map(describeAction).join('\n')}\n处理完（xagents reply 回复留言，或 xagents handled 标记照办）再运行：${again}`);
+      return OWNER_EXIT;
+    }
+    if (mixed.reason === 'unreachable') { console.log(`${mixed.note}\n${statusTable(mixed.jobs)}\n连上以后再运行：${again}`); return 1; }
+    console.log(`${finishedLine(mixed.jobs)}\n${statusTable(mixed.jobs)}`);
+    if (mixed.fresh.length) console.log(`另外，主人有新的动作，请先运行 xagents inbox：\n${mixed.fresh.map(describeAction).join('\n')}`);
+    return mixed.jobs.some(j => j.state === 'failed' || j.state === 'lost') ? 1 : 0;
+  }
   const result = await waitForJobs(ids, io);
   if (result.reason === 'owner') {
     console.log(`主人有新的动作，先处理再接着等：\n${result.fresh.map(describeAction).join('\n')}\n处理完（xagents reply 回复留言，或 xagents handled 标记照办）再运行：${again}`);
@@ -105,5 +125,8 @@ export async function inbox() {
   for (const chat of await listChats()) {
     for (const m of pendingForLead(await readMessages(chat.id))) rows.push([chat.id, chat.title, `群聊待处理（${m.from === 'owner' ? '主人' : m.from === 'platform' ? '平台' : m.from}）：${chatPlain(m.text).replace(/\s*\n\s*/g, ' ')}`, localTime(m.at)]);
   }
+  const remote = await remoteInboxRows();
+  rows.push(...remote.rows);
   console.log(rows.length ? table(['编号', '题目', '待处理的事', '什么时候'], rows) : '没有等你照办的事');
+  for (const note of remote.notes) console.log(note);
 }

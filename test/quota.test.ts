@@ -4,14 +4,16 @@ import { mkdir, readFile, writeFile, utimes, readdir, symlink, stat } from 'node
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { desktopView, context, fixture, root, until } from './helpers.ts';
-import { boardQuota, checkQuota, ensureQuota, executeQuery, parseCodexQuota, parseCursorQuota, parseGrokQuota, queryCodexQuota, queryQuota, quotaBar, quotaDelta, readQuotaCache } from '../src/core/quota.ts';
+import { boardQuota, checkQuota, cursorLoginAbort, ensureQuota, executeQuery, parseCodexQuota, parseCursorQuota, parseGrokQuota, queryCodexQuota, queryQuota, quotaBar, quotaDelta, quotaNeedsRefresh, quotaProvidersFor, readQuotaCache } from '../src/core/quota.ts';
 import { formatQuota } from '../src/cli/quota.ts';
 import type { QueryCommand, QuotaSnapshot, QuotaSnapshots } from '../src/core/quota.ts';
 import { ensureHome, toolRoot } from '../src/core/paths.ts';
 import { localTime } from '../src/cli/format.ts';
 import { alive } from '../src/core/fsx.ts';
 import { whos, vendorOf } from '../src/core/roster.ts';
-import { quotaStops } from '../src/core/settings.ts';
+import { quotaStops, writeSettings } from '../src/core/settings.ts';
+import { cursorToken } from '../src/core/workers.ts';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const fixtures = join(root, 'test/fixtures/quota');
 const sample = (name: string) => readFile(join(fixtures, name), 'utf8');
@@ -95,7 +97,7 @@ test('三家互不影响，调用参数、协议、空目录与缓存正确；10
     // cursor-agent 会按工作目录建项目目录（含信任标记）：配置和数据目录要搬进本次临时目录，查完一起删，不能留在 ~/.cursor/projects。
     const root = dirname(cmd.cwd!);
     assert.match(basename(root), /^cursor-usage-/); assert.equal(dirname(root), join(c.home, 'cache'));
-    assert.deepEqual(cmd.env, { TERM: 'xterm-256color', CURSOR_CONFIG_DIR: join(root, 'state/config'), CURSOR_DATA_DIR: join(root, 'state/data') });
+    assert.deepEqual(cmd.env, { TERM: 'xterm-256color', NO_OPEN_BROWSER: '1', CURSOR_CONFIG_DIR: join(root, 'state/config'), CURSOR_DATA_DIR: join(root, 'state/data') });
     assert.deepEqual(cmd.writes, [{ afterMs: 6000, text: '/usage' }, { afterMs: 7500, text: '\r' }]);
     assert.equal(cmd.graceMs, 3000); // 要比伪终端桥的收尾宽限（1.5 秒）长，桥才来得及让 cursor-agent 自己退出、删掉运行标记。
     return '未知界面';
@@ -362,4 +364,133 @@ test('不设限放行 99%，仍拒绝已触顶；90% 的边界为 89 放行、90
   assert.doesNotThrow(() => checkQuota(data, [{ who: 'codex' }], false, 90));
   bar.used = 90;
   assert.throws(() => checkQuota(data, [{ who: 'codex' }], false, 90), /停派线 90%/);
+});
+
+test('停用 AI 总开关或停用名下全部模型时跳过查额度；Cursor 登录预检、早退和并发锁防重复弹窗', async t => {
+  const c = await local(t), calls: string[] = [];
+  const exec = async (cmd: QueryCommand) => {
+    calls.push(cmd.file);
+    return cmd.file === 'grok' ? sample('grok.json') : sample('cursor.txt');
+  };
+  await writeSettings({ vendors: { cursor: false } });
+  const noCursor = await queryQuota({ windows: false, sessionsDir: join(c.temp, 'missing'), now: new Date(at), execute: exec });
+  assert.deepEqual(calls, ['grok']);
+  assert.deepEqual(noCursor.providers.map(p => p.icon), ['codex', 'grok']);
+
+  // 重新开启 Cursor 总开关，但名下所有模型保持关闭，仍应跳过 Cursor。
+  await writeSettings({
+    vendors: { cursor: true },
+    workers: {
+      'cursor-grok': { enabled: false, efforts: ['high'], fast: false },
+      'cursor-opus': { enabled: false, efforts: ['high'], fast: false },
+      'cursor-sonnet': { enabled: false, efforts: ['high'], fast: false },
+    },
+  });
+  calls.length = 0;
+  await queryQuota({ windows: false, sessionsDir: join(c.temp, 'missing'), now: new Date(at), execute: exec });
+  assert.deepEqual(calls, ['grok']);
+
+  // 重新开启 Cursor 模型：预检失败时不启动 PTY；输出提示登录时 abort 立即中止，不等超时。
+  await writeSettings({ workers: { 'cursor-opus': { enabled: true, efforts: ['high'], fast: false } } });
+  calls.length = 0;
+  const authFailed = await queryQuota({
+    windows: false,
+    sessionsDir: join(c.temp, 'missing'),
+    now: new Date(at),
+    providers: ['cursor'],
+    cursorAuth: async () => { throw new Error('Cursor 的登录已过期，请主人在终端运行 cursor-agent login 重新登录。'); },
+    execute: exec,
+  });
+  assert.deepEqual(calls, []);
+  assert.match(authFailed.providers.find(p => p.icon === 'cursor')?.error ?? '', /登录已过期/);
+
+  const oldFake = process.env.XAGENTS_FAKE_WORKER, oldExec = process.env.XAGENTS_QUERY_EXEC;
+  delete process.env.XAGENTS_FAKE_WORKER; delete process.env.XAGENTS_QUERY_EXEC;
+  t.after(() => { if (oldFake) process.env.XAGENTS_FAKE_WORKER = oldFake; if (oldExec) process.env.XAGENTS_QUERY_EXEC = oldExec; });
+  const started = Date.now();
+  await assert.rejects(executeQuery({
+    file: process.execPath,
+    args: ['-e', 'process.stdout.write("Press any key to log in...\\n"); setInterval(() => {}, 1000);'],
+    timeoutMs: 10_000,
+    abort: output => /press [a-z]+ key to log in/i.test(output) ? 'Cursor 没登录或登录已过期' : null,
+  }), /Cursor 没登录或登录已过期/);
+  assert.ok(Date.now() - started < 3000, '遇到登录提示应立刻中止，不能等到超时');
+});
+
+test('ensureQuota 按需只查指定厂商、保留他家缓存与独立时间戳，且并发去重、DeepSeek 不查额度', async t => {
+  const c = await local(t), calls: string[] = [];
+  const dir = join(c.temp, 'sessions'); await mkdir(dir);
+  await writeFile(join(dir, 'a.jsonl'), await sample('codex.jsonl'));
+  await utimes(join(dir, 'a.jsonl'), new Date(at), new Date(at));
+  assert.deepEqual(quotaProvidersFor([{ who: 'deepseek' }, { who: 'deepseek-flash' }]), []);
+  assert.deepEqual(quotaProvidersFor([{ who: 'codex' }, { who: 'deepseek' }]), ['codex']);
+
+  const emptyDeepseek = await ensureQuota({ windows: false, providers: quotaProvidersFor([{ who: 'deepseek' }]), execute: async cmd => { calls.push(cmd.file); return ''; } });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(emptyDeepseek.providers, []);
+
+  // 先全量查一次，三家都在缓存里（时间 at）。
+  await queryQuota({ windows: false, sessionsDir: dir, now: new Date(at), execute: async cmd => { calls.push(cmd.file); return cmd.file === 'grok' ? sample('grok.json') : sample('cursor.txt'); } });
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+
+  // 15 分钟后只确保 codex：不启动 grok / cursor，但保留它们在缓存里且不把它们的 checkedAt 伪装刷新。
+  const later = new Date(Date.parse(at) + 900_000);
+  const onlyCodex = await ensureQuota({ windows: false, sessionsDir: dir, now: later, providers: ['codex'], execute: async cmd => { calls.push(cmd.file); return sample('grok.json'); } });
+  assert.deepEqual(calls, []);
+  assert.equal(onlyCodex.providers.find(p => p.icon === 'codex')?.checkedAt, later.toISOString());
+  assert.equal(onlyCodex.providers.find(p => p.icon === 'grok')?.checkedAt, at);
+
+  // 这时再要 grok（它还是 at 的旧数据）才补查 grok，且并发两次只查一次。
+  let grokCalls = 0;
+  const execGrok = async (cmd: QueryCommand) => { grokCalls++; assert.equal(cmd.file, 'grok'); return sample('grok.json'); };
+  await Promise.all([
+    ensureQuota({ windows: false, sessionsDir: dir, now: later, providers: ['grok'], execute: execGrok }),
+    ensureQuota({ windows: false, sessionsDir: dir, now: later, providers: ['grok'], execute: execGrok }),
+  ]);
+  assert.equal(grokCalls, 1);
+});
+
+test('真时钟交错并发 queryQuota 与 ensureQuota 不穿透锁；部分快照占位与启动缺口检测；真实 cursorToken(0) 与 cursorLoginAbort', async t => {
+  const c = await local(t), dir = join(c.temp, 'sessions'); await mkdir(dir);
+  await writeFile(join(dir, 'a.jsonl'), await sample('codex.jsonl'));
+  // 不传固定 now：先起 queryQuota（持锁并延迟 40ms），10ms 后起 ensureQuota；锁内必须重新取 now，不能把先落盘的缓存判成 age < 0 穿透重查。
+  await writeSettings({ vendors: { cursor: false } });
+  let grokRuns = 0;
+  const slowExec = async (cmd: QueryCommand) => {
+    if (cmd.file === 'grok') { grokRuns++; await delay(40); return sample('grok.json'); }
+    return sample('cursor.txt');
+  };
+  const q1 = queryQuota({ windows: false, sessionsDir: dir, execute: slowExec });
+  await delay(10);
+  const q2 = ensureQuota({ windows: false, sessionsDir: dir, providers: ['grok'], execute: slowExec });
+  const [r1, r2] = await Promise.all([q1, q2]);
+  assert.equal(grokRuns, 1);
+  assert.equal(r2.queriedAt, r1.queriedAt);
+
+  // 部分快照 boardQuota 补全缺席厂商占位（不标 failed），quotaNeedsRefresh 对缺席与过期返回 true。
+  const partial: QuotaSnapshot = { queriedAt: at, providers: [parseCodexQuota(await sample('codex.jsonl'), at)] };
+  const board = boardQuota(partial);
+  assert.deepEqual(board.map(b => b.icon), ['codex', 'grok', 'cursor']);
+  assert.equal(board[1].at, null); assert.equal(board[1].failed, undefined); assert.equal(board[1].bars[0].used, null);
+  await writeFile(join(c.home, 'cache/quota.json'), JSON.stringify({ queriedAt: new Date().toISOString(), providers: [partial.providers[0]] }));
+  assert.equal(await quotaNeedsRefresh(900_000, { windows: false }), true); // grok 缺席（cursor 已关闭）
+  await writeSettings({ vendors: { grok: false } });
+  assert.equal(await quotaNeedsRefresh(900_000, { windows: false }), false); // 只剩 codex 开着且新鲜
+  await writeSettings({ vendors: { codex: false, deepseek: true } });
+  assert.equal(await quotaNeedsRefresh(900_000, { windows: false }), false); // 全无需要查额度的活跃厂商
+
+  // cursorToken(run, now, 0) 允许剩余 30 分钟的令牌查额度，拒绝已过期令牌；默认 2 小时余量仍拒绝 30 分钟令牌。
+  const makeJwt = (expSec: number) => `h.${Buffer.from(JSON.stringify({ exp: expSec })).toString('base64url')}.s`;
+  const fakeSec = (tok: string) => async () => ({ exit: 0, output: tok + '\n', timedOut: false });
+  const nowMs = Date.parse('2026-11-30T12:00:00.000Z');
+  await assert.doesNotReject(cursorToken(fakeSec(makeJwt(nowMs / 1000 + 1800)), nowMs, 0));
+  await assert.rejects(cursorToken(fakeSec(makeJwt(nowMs / 1000 + 1800)), nowMs), /剩不到 2 小时/);
+  await assert.rejects(cursorToken(fakeSec(makeJwt(nowMs / 1000 - 1)), nowMs, 0), /已过期/);
+
+  // cursorLoginAbort 覆盖 ANSI 清理与全部 3 种登录提示语，正常 /usage 画面返回 null。
+  assert.match(cursorLoginAbort('\x1b[2JPress any key to log in...') ?? '', /没登录或登录已过期/);
+  assert.match(cursorLoginAbort('If your browser didn\'t open, \x1b[36mclick this link to log in\x1b[0m:') ?? '', /没登录或登录已过期/);
+  assert.match(cursorLoginAbort('Error: Authentication required.') ?? '', /没登录或登录已过期/);
+  assert.equal(cursorLoginAbort('Usage • Ultra\nEsc to close'), null);
 });

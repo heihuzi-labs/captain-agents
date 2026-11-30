@@ -105,7 +105,7 @@ test('真实应用：主人决定和留言落盘、菜单栏、通知、安全�
     assert.equal(preferences.contextIsolation, true); assert.equal(preferences.sandbox, true);
     assert.equal(preferences.nodeIntegration, false); assert.equal(preferences.webSecurity, true);
     assert.deepEqual(await page.evaluate(() => [typeof Reflect.get(window, 'require'), typeof Reflect.get(window, 'process'), typeof Reflect.get(window, '__xaE2E')]), ['undefined', 'undefined', 'undefined']);
-    assert.deepEqual(await page.evaluate(() => Object.keys(window.xa).sort()), ['appInfo', 'chatCreate', 'chatRename', 'chatSay', 'chatStop', 'cliInstall', 'cliStatus', 'comment', 'connect', 'connectStatus', 'copyIntro', 'decide', 'disconnect', 'getSettings', 'getView', 'modelsAdd', 'modelsKeep', 'modelsRefresh', 'onOpen', 'onUpdate', 'onView', 'openPlace', 'places', 'redo', 'refreshQuota', 'setAutoUpdateCheck', 'setNetworkAllowed', 'setSettings', 'stop', 'teamSay', 'teamStop', 'updateCheck', 'updateDownload', 'updateRestart']);
+    assert.deepEqual(await page.evaluate(() => Object.keys(window.xa).sort()), ['appInfo', 'chatCreate', 'chatRename', 'chatSay', 'chatStop', 'cliInstall', 'cliStatus', 'comment', 'connect', 'connectStatus', 'copyIntro', 'decide', 'disconnect', 'getSettings', 'getView', 'machinesAccept', 'machinesAdd', 'machinesCheck', 'machinesCopy', 'machinesList', 'machinesPairingText', 'machinesRemove', 'machinesRevoke', 'modelsAdd', 'modelsKeep', 'modelsRefresh', 'onOpen', 'onUpdate', 'onView', 'openPlace', 'places', 'redo', 'refreshQuota', 'setAutoUpdateCheck', 'setMachinesAllowed', 'setNetworkAllowed', 'setSettings', 'stop', 'teamSay', 'teamStop', 'updateCheck', 'updateDownload', 'updateRestart']);
     // 接入 AI：后台只认四个名字，别的一律拒绝，不碰任何文件。
     for (const bad of ['../../etc', 'CLAUDE', '']) assert.match(await page.evaluate(async ai => { try { await window.xa.connect(ai as never); return 'ok'; } catch (e) { return String(e); } }, bad), /只收一个 AI 名字/);
     assert.match(await page.evaluate(async () => { try { await window.xa.disconnect('x' as never); return 'ok'; } catch (e) { return String(e); } }), /只收一个 AI 名字/);
@@ -378,7 +378,8 @@ test('真实应用：主人决定和留言落盘、菜单栏、通知、安全�
       await quotaStop.selectOption('80');
       await page.waitForFunction(async () => (await window.xa.getSettings()).limits.quotaStop === 80);
       assert.deepEqual(await page.locator('[data-who]').evaluateAll(rows => rows.map(r => r.getAttribute('data-who'))), ['codex', 'codex-luna', 'grok', 'cursor-grok', 'cursor-opus', 'cursor-sonnet', 'deepseek', 'deepseek-flash']);
-      assert.equal(await page.getByRole('switch', { name: '启用' }).count(), 8);
+      assert.equal(await page.getByRole('switch', { name: '启用', exact: true }).count(), 8);
+      assert.equal(await page.getByRole('switch', { name: /^启用 / }).count(), 4);
       // DeepSeek 组在最下面：只开高档，没有快速版，组头不写用量（按用量扣它自己的余额）。
       await page.getByRole('group', { name: 'DeepSeek · Flash · DeepSeek V4.1 Flash' }).scrollIntoViewIfNeeded();
       await shot(variant.name, 'settings-workers-deepseek');
@@ -400,6 +401,8 @@ test('真实应用：主人决定和留言落盘、菜单栏、通知、安全�
       if (variant.name === 'light') {
         // 键盘：上下键在左栏切换分页（不用鼠标）；选手页里用空格改“快速版”，主进程真的存下，再改回去。
         await tab('看板颜色').focus();
+        await page.keyboard.press('ArrowUp');
+        assert.equal(await tab('多台电脑').getAttribute('aria-selected'), 'true');
         await page.keyboard.press('ArrowUp');
         assert.equal(await tab('联网').getAttribute('aria-selected'), 'true');
         await page.keyboard.press('ArrowUp');
@@ -423,6 +426,15 @@ test('真实应用：主人决定和留言落盘、菜单栏、通知、安全�
         await shot(variant.name, 'settings-workers-off');
         await opus.getByRole('switch', { name: '启用' }).click();
         await page.waitForFunction(async () => (await window.xa.getSettings()).workers['cursor-opus'].enabled === true);
+        // 关掉整家 AI：折叠模型行、隐藏“管理模型”、显示“已关闭”，重开后原模型配置不变。
+        const cursorSwitch = page.getByRole('switch', { name: '启用 Cursor', exact: true });
+        await cursorSwitch.click();
+        await page.waitForFunction(async () => (await window.xa.getSettings()).vendors.cursor === false);
+        assert.equal(await page.locator('[data-who^="cursor-"]').count(), 0, '关闭整家 AI 后折叠该家模型行');
+        await shot(variant.name, 'settings-vendor-off');
+        await cursorSwitch.click();
+        await page.waitForFunction(async () => (await window.xa.getSettings()).vendors.cursor === true);
+        assert.equal(await page.locator('[data-who^="cursor-"]').count(), 3, '重新打开后恢复原模型行');
         await page.keyboard.press('Escape');
         await page.getByRole('dialog', { name: '设置', exact: true }).waitFor({ state: 'detached' });
         await application.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items[0].submenu!.items[0].click());
@@ -729,6 +741,57 @@ test('真实应用：主人决定和留言落盘、菜单栏、通知、安全�
     await page.keyboard.press('Meta+1');
     await page.locator('.column.c-done section', { hasText: '画布' }).waitFor();
     assert.equal(await page.locator('.column.c-done section').count(), 2, '取消归档后画布的卡回到已完成列');
+    // ---- 别的电脑上的活（docs/ui-spec.md 第 14 节）：混在三列里、卡上带电脑名、详情只读；连不上写上次看到的时间 ----
+    // 冒烟测试里后台不去连别的电脑：直接写下“上次问到的样子”（和后台问到后写的同一个文件），看板跟着文件刷新。
+    if (process.platform === 'darwin') {
+      const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
+      const { createHash } = await import('node:crypto');
+      await writeJson(join(home, 'machines.json'), { version: 1, commanders: [], machines: [{ name: 'Mac-mini', address: 'me@Mac-mini.local', hostKey: `ssh-ed25519 ${blob}`,
+        fingerprint: `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}`, added: now }] });
+      const seenAt = new Date(Date.now() - 6 * 60_000).toISOString();
+      const remoteJob = (id: string, state: Job['state'], extra: Partial<Job> = {}) => ({ ...fixture(`Mac-mini:${id}`, state, { batch: `Mac-mini:${id}`, project: 'MacBook__派活工作台', ...extra }), sourceProject: '派活工作台' });
+      const seen = { at: seenAt, jobs: [
+        remoteJob('r', 'running', { title: '在另一台跑的活', activity: [{ at: seenAt, kind: 'cmd', text: 'npm test' }] }),
+        remoteJob('d', 'done', { title: '另一台做完的活', seconds: 420, verify: { ok: true, steps: [] } }),
+      ] };
+      await mkdir(join(home, 'cache/machines'), { recursive: true });
+      await writeJson(join(home, 'cache/machines/Mac-mini.json'), seen);
+      await writeJson(join(home, 'config.json'), { ...await config(), machinesAllowed: true });
+      await page.keyboard.press('Meta+1');
+      const remoteCard = page.locator('[data-job="Mac-mini:r"]');
+      await remoteCard.waitFor();
+      assert.equal(await remoteCard.locator('.chip', { hasText: 'Mac-mini' }).getAttribute('title'), '在 Mac-mini 上做');
+      assert.equal(await page.locator('.column.c-attention .card', { hasText: '另一台做完的活' }).locator('.chip', { hasText: 'Mac-mini' }).count(), 1);
+      for (const variant of [
+        { name: 'light', theme: 'light', width: 1280 },
+        { name: 'dark', theme: 'dark', width: 1280 },
+        { name: 'narrow', theme: 'light', width: 900 },
+      ] as const) {
+        await application.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 820), variant.width);
+        await page.emulateMedia({ colorScheme: variant.theme });
+        await shot(variant.name, 'remote-board');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${variant.name}：页面不许横向溢出`);
+        await page.locator('.column.c-attention .card', { hasText: '另一台做完的活' }).click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByText('这件活在 Mac-mini 上做，这里只能看。', { exact: true }).waitFor();
+        for (const label of ['用这份', '不要了', '停下', '重做']) assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 0, `别的电脑上的活没有“${label}”`);
+        assert.equal(await dialog.getByRole('textbox').count(), 0, '没有留言框');
+        await shot(variant.name, 'remote-single');
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+      }
+      // 之后没问到：保留上次的样子，标签换提醒色，“正在 …”换成“连不上 · 上次看到 …”。
+      await writeJson(join(home, 'cache/machines/Mac-mini.json'), { ...seen, failedAt: new Date().toISOString(), failure: '连不上 Mac-mini（连接超时）。请确认它开着机、在同一个局域网、打开了系统的远程登录。' });
+      await remoteCard.getByText(/^连不上 · 上次看到 /).waitFor();
+      assert.equal(await remoteCard.locator('.chip-warn', { hasText: 'Mac-mini' }).count(), 1);
+      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 820));
+      for (const theme of ['light', 'dark'] as const) { await page.emulateMedia({ colorScheme: theme }); await shot(theme, 'remote-offline'); }
+      // 关掉多台电脑：一张都不显示。收尾时把文件删掉，不影响后面的检查。
+      await writeJson(join(home, 'config.json'), { ...await config(), machinesAllowed: false });
+      await remoteCard.waitFor({ state: 'detached' });
+      await rm(join(home, 'machines.json')); await rm(join(home, 'cache/machines'), { recursive: true, force: true });
+      await page.emulateMedia({ colorScheme: null });
+    }
     // ---- 外观：设置里通用页最上面三选一；不靠 emulateMedia，看真的切了 nativeTheme 和窗口底色 ----
     await page.emulateMedia({ colorScheme: null });
     await page.keyboard.press('Meta+1');

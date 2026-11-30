@@ -9,7 +9,7 @@ import { StreamParser, LogTail } from './activity.ts';
 import type { Job, Command } from './job.ts';
 import type { Who } from './roster.ts';
 import type { Project } from './project.ts';
-import { checkCursorState, codexPermissions, cursorState, cursorStateDir, deepseekHome, jobTmpDir } from './sandbox.ts';
+import { checkCursorState, codexNetworkArgs, codexPermissions, cursorState, cursorStateDir, deepseekHome, jobTmpDir } from './sandbox.ts';
 import { execute } from './verify.ts';
 import type { Executor } from './verify.ts';
 import { grokEnvironment } from './quota.ts';
@@ -86,7 +86,7 @@ export async function srtPath() {
 // 这个令牌约两个月有效，普通登录时 Cursor 不会在干活中途换新，快到期就不派、请主人重新登录。依据 docs/research/keychain-2026-10-02.md。
 export const securityPath = () => process.env.XAGENTS_SECURITY || '/usr/bin/security';
 const CURSOR_MIN_SECONDS = 2 * 3600;
-export async function cursorToken(run: Executor = execute, now = Date.now()) {
+export async function cursorToken(run: Executor = execute, now = Date.now(), minSeconds = CURSOR_MIN_SECONDS) {
   const r = await run(securityPath(), ['find-generic-password', '-a', 'cursor-user', '-s', 'cursor-access-token', '-w'], homedir(), 10_000);
   const failed = r.timedOut || r.signal || r.error;
   if (r.exit === 44 && !failed) throw new Error('没在钥匙串里找到 Cursor 的登录。请主人在终端运行 cursor-agent login 登录 Cursor。');
@@ -94,7 +94,13 @@ export async function cursorToken(run: Executor = execute, now = Date.now()) {
   const token = r.output.trim();
   if (!/^[\w.-]+$/.test(token)) throw new Error('钥匙串里 Cursor 的登录格式不对。请主人在终端运行 cursor-agent login 重新登录。');
   const exp = jwtExpiry(token);
-  if (exp !== null && exp * 1000 - now < CURSOR_MIN_SECONDS * 1000) throw new Error('Cursor 的登录剩不到 2 小时就过期了。请主人在终端运行 cursor-agent login 重新登录。');
+  if (exp !== null) {
+    if (minSeconds <= 0) {
+      if (exp * 1000 <= now) throw new Error('Cursor 的登录已过期，请主人在终端运行 cursor-agent login 重新登录。');
+    } else if (exp * 1000 - now < minSeconds * 1000) {
+      throw new Error('Cursor 的登录剩不到 2 小时就过期了。请主人在终端运行 cursor-agent login 重新登录。');
+    }
+  }
   return token;
 }
 function jwtExpiry(token: string): number | null {
@@ -154,7 +160,7 @@ export async function command(job: Job, text: string, project: Isolated, runtime
     // 钥匙放在环境变量里的：只把配置里点名的那一个交给 Codex 主程序，并明写不给它跑的命令（docs/design-scan.md 规则二）。
     const endpoint = deepseek ? official : await codexEndpoint();
     if (endpoint.envKey) pass = [endpoint.envKey];
-    args = ['exec', '--ignore-user-config', ...(isWindows ? WINDOWS_PLAIN : []), ...disable.flatMap(n => ['--disable', n]), ...(deepseek ? deepseekArgs(env) : endpoint.args), '-c', codexEnvPolicy(deepseek ? KEY_VARS : pass), '-m', job.model, '-c', `model_reasoning_effort="${job.effort}"`, '-c', 'default_permissions="xa"', '-c', codexPermissions(job, project, tmp, network), '-C', job.worktree, '--json', '-o', join(dir, 'final.md'), '-'];
+    args = ['exec', '--ignore-user-config', ...(isWindows ? WINDOWS_PLAIN : []), ...codexNetworkArgs(network), ...disable.flatMap(n => ['--disable', n]), ...(deepseek ? deepseekArgs(env) : endpoint.args), '-c', codexEnvPolicy(deepseek ? KEY_VARS : pass), '-m', job.model, '-c', `model_reasoning_effort="${job.effort}"`, '-c', 'default_permissions="xa"', '-c', codexPermissions(job, project, tmp, network), '-C', job.worktree, '--json', '-o', join(dir, 'final.md'), '-'];
   } else {
     file = nodeRunner().file;
     // 替身模式仍传入完整参数；无需安装或执行真正的 srt。

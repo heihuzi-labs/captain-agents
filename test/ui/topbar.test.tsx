@@ -87,6 +87,9 @@ test('StatusCluster：整块悬停写各家详情和自检原文；圆点悬停�
   expect(dot().className).toContain('dot-failed'); expect(dot().getAttribute('aria-label')).toBe('隔离自检没过'); expect(dot().title).toBe('外网没挡住');
   rerender(<StatusCluster quota={quota} selfcheck={{ ok: null, at: null, note: '还没做过自检' }} onOpen={() => {}} />);
   expect(dot().className).toContain('dot-queued'); expect(dot().getAttribute('aria-label')).toBe('还没自检');
+  // 一个选手都没装：不显示“隔离正常”，也不显示成“没过”，灰点如实说没有可测的隔离。
+  rerender(<StatusCluster quota={quota} selfcheck={{ ok: false, at: null, note: '这台电脑上一个选手都没装，没有可测的隔离', none: true }} onOpen={() => {}} />);
+  expect(dot().className).toContain('dot-queued'); expect(dot().getAttribute('aria-label')).toBe('没有可测的隔离'); expect(dot().title).toBe('这台电脑上一个选手都没装，没有可测的隔离');
 });
 
 const app = (jobs: ReturnType<typeof fixtureJob>[], extra: Partial<View> = {}) => {

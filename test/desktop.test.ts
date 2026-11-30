@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, symlink, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, symlink, rm, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -15,6 +15,10 @@ import type { Team } from '../src/core/team.ts';
 import { channels } from '../app/shared/ipc.ts';
 import { noticeTitle } from '../app/main/notifications.ts';
 import { SLIM_EVERY_MS, SLIM_FIRST_MS, slimScheduler } from '../app/main/slim.ts';
+import { REMOTE_BUSY_MS, REMOTE_IDLE_MS, remotePoller } from '../app/main/remote-poll.ts';
+import { allRemoteStatus, fingerprint } from '../src/core/machines.ts';
+import { notices } from '../app/main/notifications.ts';
+import { randomBytes } from 'node:crypto';
 import { SLIM_CHOICES } from '../app/renderer/lib/storage.ts';
 import { RANGE_CHOICES } from '../app/renderer/lib/dashboard.ts';
 import { ranges, rangeLabel } from '../src/core/dashboard.ts';
@@ -73,6 +77,95 @@ test('buildView 只读登记处、兼容旧记录并仅暴露应用所需字段'
   assert.equal(view.batches[0].summary, '题目');
   assert.equal(view.jobs[0].base, source.base);
   assert.deepEqual(Object.keys(view.jobs[0]).sort(), 'id batch project who model effort kind title state base started ended seconds typical check checkSkipped decision summary redo sleeps comments activity network realCheck rating timing'.split(' ').sort());
+});
+
+test('看板只读显示从这台派到别的电脑的活：只读存档、按这台的项目名归、一批成组、连不上标明、不进统计和通知、开关关着不显示', { skip: process.platform === 'win32' ? '多台电脑只在 macOS 上有' : false }, async t => {
+  const home = await registry(t), at = new Date(Date.now() - 60_000).toISOString();
+  const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), randomBytes(32)]).toString('base64');
+  await writeJson(join(home, 'machines.json'), { version: 1, commanders: [], machines: [{ name: 'mini', address: 'me@mini.local', hostKey: `ssh-ed25519 ${blob}`, fingerprint: fingerprint(blob), added: at }] });
+  await writeJson(join(home, 'jobs/here/job.json'), job('here', { project: '测试' }));
+  const remote = (id: string, extra: Partial<Job> = {}) => ({ ...job(`mini:${id}`, { batch: `mini:${id}`, project: 'MacBook__测试', ...extra }), sourceProject: '测试' });
+  const seen = { at, jobs: [remote('run-a', { state: 'running', batch: 'mini:two', pid: 1 }), remote('run-b', { state: 'running', batch: 'mini:two' }),
+    remote('done', { decision: { kind: 'adopt', by: 'lead', at } }),
+    { ...remote('bad-who'), who: 'nobody' }, remote('x', { id: 'other:x' }), remote('bad-state', { state: 'weird' as Job['state'] }),
+    // 那台版本不同或数据坏了：嵌套字段类型不对只丢那一项，整份看板照常。
+    { ...remote('odd'), rating: {}, comments: {}, sleeps: 'x', activity: [1, { at: 'x' }, { at, kind: 'say', text: '还在' }], realCheck: { needed: true, steps: 'x', result: { ok: true } }, timing: { steps: '3' }, decision: { kind: 'maybe', at } }] };
+  await writeJson(join(home, 'cache/machines/mini.json'), seen);
+  // 开关关着：一张都不显示。
+  assert.deepEqual((await buildView()).jobs.map(j => j.id), ['here']);
+  await writeJson(join(home, 'config.json'), { machinesAllowed: true });
+  const files = await readdir(join(home, 'cache/machines'));
+  const view = await buildView();
+  assert.deepEqual(await readdir(join(home, 'cache/machines')), files, '看板只读，不写文件');
+  assert.deepEqual(view.jobs.map(j => j.id).sort(), ['here', 'mini:done', 'mini:odd', 'mini:run-a', 'mini:run-b'], '坏的单条、别的电脑的任务号丢掉');
+  const odd = view.jobs.find(j => j.id === 'mini:odd')!;
+  assert.deepEqual([odd.rating, odd.comments, odd.sleeps, odd.timing, odd.decision], [null, [], [], null, null]);
+  assert.deepEqual(odd.activity, [{ at, kind: 'say', text: '还在' }]);
+  assert.deepEqual(odd.realCheck, { needed: true, steps: [], result: null, skipped: null });
+  assert.doesNotThrow(() => derive(view));
+  const run = view.jobs.find(j => j.id === 'mini:run-a')!;
+  assert.deepEqual(run.remote, { machine: 'mini', seen: at, offline: null });
+  assert.equal(run.project, '测试', '按这台的项目名归');
+  assert.equal(run.state, 'running', '不按这台的进程判断失联');
+  assert.equal(view.jobs.find(j => j.id === 'here')!.remote, undefined);
+  assert.deepEqual(view.batches.find(b => b.id === 'mini:two')?.jobs, ['mini:run-a', 'mini:run-b']);
+  const columns = derive(view);
+  assert.equal(columns.runningGroups.length, 1); assert.equal(columns.runningGroups[0].members.length, 2);
+  assert.deepEqual(view.stats, (await (async () => { await writeJson(join(home, 'config.json'), { machinesAllowed: false }); return (await buildView()).stats; })()), '表现页只统计这台的活');
+  await writeJson(join(home, 'config.json'), { machinesAllowed: true });
+  assert.ok(!notices(view).some(n => n.key.includes('mini:')), '别的电脑上的活不发通知');
+  // 之后没问到：保留上次的样子，标明连不上和原因。
+  await writeJson(join(home, 'cache/machines/mini.json'), { ...seen, failedAt: new Date().toISOString(), failure: '连不上 mini（连接超时）。' });
+  assert.equal((await buildView()).jobs.find(j => j.id === 'mini:run-a')!.remote?.offline, '连不上 mini（连接超时）。');
+  // 解除配对：登记里没有这台，存档也不读。
+  await writeJson(join(home, 'machines.json'), { version: 1, commanders: [], machines: [] });
+  assert.deepEqual((await buildView()).jobs.map(j => j.id), ['here']);
+});
+
+test('问的途中主人关了“多台电脑”：剩下的电脑不再去问', { skip: process.platform === 'win32' ? '多台电脑只在 macOS 上有' : false }, async t => {
+  const home = await registry(t), at = new Date().toISOString(), calls = join(home, 'ssh-calls');
+  const machine = (name: string) => {
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), randomBytes(32)]).toString('base64');
+    return { name, address: `me@${name}.local`, hostKey: `ssh-ed25519 ${blob}`, fingerprint: fingerprint(blob), added: at };
+  };
+  await writeJson(join(home, 'machines.json'), { version: 1, commanders: [], machines: [machine('one'), machine('two')] });
+  await writeJson(join(home, 'config.json'), { machinesAllowed: true });
+  // 替身 ssh：被叫到时记一笔，并且像主人那样把开关关掉，然后连不上。
+  const ssh = join(home, 'fake-ssh');
+  await writeFile(ssh, `#!/bin/sh\necho call >> '${calls}'\nprintf '{"machinesAllowed":false}' > '${join(home, 'config.json')}'\nexit 255\n`, { mode: 0o755 });
+  const before = process.env.XAGENTS_SSH; process.env.XAGENTS_SSH = ssh;
+  t.after(() => { if (before === undefined) delete process.env.XAGENTS_SSH; else process.env.XAGENTS_SSH = before; });
+  await allRemoteStatus();
+  assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 1, '只问了第一台');
+});
+
+test('后台去问别的电脑：那边有活在跑 20 秒一次、没有 2 分钟一次；同时只问一次，问的时候又被叫就问完再问；出错只记日志；退出后不再问', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+  let runs = 0, busy = true, fail = false, release: (() => void) | undefined, hold = false;
+  const errors: unknown[] = [];
+  const poller = remotePoller({ fetch: async () => {
+    runs++;
+    if (hold) await new Promise<void>(resolve => { release = resolve; });
+    if (fail) throw new Error('问不到');
+    return [{ jobs: [{ state: busy ? 'running' : 'done' }] }];
+  }, onError: error => { errors.push(error); } });
+  assert.equal(REMOTE_BUSY_MS, 20_000); assert.equal(REMOTE_IDLE_MS, 120_000);
+  poller.start(); await settle(); assert.equal(runs, 1, '启动就问一次');
+  t.mock.timers.tick(REMOTE_BUSY_MS - 1); await settle(); assert.equal(runs, 1);
+  busy = false;
+  t.mock.timers.tick(1); await settle(); assert.equal(runs, 2, '有活在跑：20 秒后再问');
+  t.mock.timers.tick(REMOTE_BUSY_MS); await settle(); assert.equal(runs, 2, '没有活在跑：不再 20 秒一次');
+  t.mock.timers.tick(REMOTE_IDLE_MS - REMOTE_BUSY_MS); await settle(); assert.equal(runs, 3, '2 分钟一次');
+  hold = true;
+  void poller.now(); await settle(); assert.equal(runs, 4);
+  void poller.now(); void poller.now(); await settle(); assert.equal(runs, 4, '正在问，不并行');
+  hold = false; release!(); await settle(); assert.equal(runs, 5, '问完马上补问一次');
+  fail = true; await poller.now(); assert.equal(errors.length, 1); assert.match(String(errors[0]), /问不到/);
+  fail = false;
+  const after = runs;
+  poller.stop();
+  t.mock.timers.tick(REMOTE_IDLE_MS * 3); await settle(); await poller.now(); assert.equal(runs, after, '退出后不再问');
 });
 
 test('桌面视图保留批次归并、失联、验收失败、旧决定默认负责人和 24 小时边界', async t => {

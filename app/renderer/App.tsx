@@ -3,7 +3,7 @@ import { modKey } from './ui/platform.ts';
 import type { View } from '../../src/core/view-types.ts';
 import { batchColors, columnColor, derive, entries, loadPosition, normalizeTarget, savePosition, shareView, typicalTimes } from './lib/board.ts';
 import type { Entry, Page, Target } from './lib/board.ts';
-import { AttentionCard, BoardColumn, ChatWaitingCard, DoneList, ProjectTag, QueuedCard, RunningCard } from './components/Board.tsx';
+import { AttentionCard, BoardColumn, ChatWaitingCard, DoneList, MachineTag, ProjectTag, QueuedCard, RunningCard } from './components/Board.tsx';
 import { Chat, readSelectedChat, rememberSelectedChat } from './components/Chat.tsx';
 import { PAGE_KEYS } from './components/TopBar.tsx';
 import { loadWorkerHandles } from '../../src/core/chat-handles.ts';
@@ -167,7 +167,7 @@ export function App() {
       <BoardColumn name="running" title="进行中" count={columns.running.length} queued={columns.queued.length + columns.chatQueued} color={columnColor(view, 'running')}>{columns.queued.map(j => <QueuedCard key={j.id} job={j} workers={view.workers} hue={jobHue(j.batch)} project={tag(j)} open={open} />)}{columns.runningGroups.length ? columns.runningGroups.map(e => e.chat && !e.members.length
         ? <ChatWaitingCard key={e.target.kind + e.target.id} {...chatCard(e)!} project={several ? projectLabel(view, entryProject(e)) : undefined} open={open} />
         : e.members.length > 1
-        ? <BatchGroup key={e.target.kind + e.target.id} hue={hue(e.target.id)} head={<button className="bhead" onClick={() => open(e.target)}><span className="t">{e.title}</span><ProjectTag name={tag(e.members[0])} /><span className="faint">{e.members.length} 家同时在做</span></button>}>{e.members.map(j => <RunningCard key={j.id} job={j} workers={view.workers} typical={typical(j)} group open={open} />)}</BatchGroup>
+        ? <BatchGroup key={e.target.kind + e.target.id} hue={hue(e.target.id)} head={<button className="bhead" onClick={() => open(e.target)}><span className="t">{e.title}</span><MachineTag job={e.members[0]} /><ProjectTag name={tag(e.members[0])} /><span className="faint">{e.members.length} 家同时在做</span></button>}>{e.members.map(j => <RunningCard key={j.id} job={j} workers={view.workers} typical={typical(j)} group open={open} />)}</BatchGroup>
         : <RunningCard key={e.target.kind + e.target.id} job={e.members[0]} workers={view.workers} typical={typical(e.members[0])} hue={jobHue(e.members[0].batch)} project={tag(e.members[0])} chat={chatCard(e) || undefined} open={open} />) : columns.queued.length ? null : <EmptyState>现在没有在跑的活</EmptyState>}</BoardColumn>
       <BoardColumn name="attention" title="验收中" count={columns.attention.length} color={columnColor(view, 'attention')}>{columns.attention.length ? columns.attention.map(e => <AttentionCard key={e.type + e.target.kind + e.target.id} entry={e} workers={view.workers} hue={entryHue(e)} project={tag(e.members[0])} open={open} />) : <EmptyState>没有在验收的活</EmptyState>}</BoardColumn>
       <BoardColumn name="done" title="已完成" count={done.length} color={columnColor(view, 'done')} history={() => go('history')}>{done.length ? <DoneList entries={done} workers={view.workers} label={name => projectLabel(view, name)} open={open} showProject={name => { chooseProject(name); go('history'); }} onArchive={archiveProject} /> : <EmptyState>最近 24 小时没有完成的活</EmptyState>}</BoardColumn>

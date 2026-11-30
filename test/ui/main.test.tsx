@@ -4,11 +4,11 @@ import { builtinEnvironments } from 'vitest/runtime';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { jobActions, settingsActions, settingsPatch } from '../../app/main/actions.ts';
+import { jobActions, machinesActions, settingsActions, settingsPatch } from '../../app/main/actions.ts';
 import { notificationTracker, notices } from '../../app/main/notifications.ts';
 import type { Settings as Values, SettingsPatch } from '../../app/shared/ipc.ts';
 import { cleanComment } from '../../src/core/comments.ts';
-import { effectiveWorkers } from '../../src/core/policy.ts';
+import { effectiveVendors, effectiveWorkers } from '../../src/core/policy.ts';
 import type { ViewJob } from '../../src/core/view-types.ts';
 import { fixtureView, fixtureJob, fixtureBridge } from './fixtures.tsx';
 
@@ -51,8 +51,8 @@ test('设置拒绝未知字段、非布尔和非法颜色，允许恢复默认',
   expect(settingsPatch({ columns: { done: '#12AbEf' } })).toEqual({ columns: { done: '#12AbEf' } });
 });
 test('设置只通过核心写入，自启只交给系统，数量错误不产生副作用', async () => {
-  const mock = { readSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), networkAllowed: false })), writeSettings: vi.fn(async () => {}), setNetworkAllowed: vi.fn(async () => {}), getLogin: () => false, setLogin: vi.fn() }, updated = vi.fn(async () => {});
-  const settings = settingsActions(mock, updated);
+  const mock = { readSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), vendors: effectiveVendors(undefined), networkAllowed: false, machinesAllowed: false })), writeSettings: vi.fn(async () => {}), setNetworkAllowed: vi.fn(async () => {}), setMachinesAllowed: vi.fn(async () => {}), getLogin: () => false, setLogin: vi.fn() }, updated = vi.fn(async () => {});
+  const settings = settingsActions({ ...mock, confirmMachines: async () => true }, updated);
   await expect(settings.get([1])).rejects.toThrow();
   await expect(settings.set([])).rejects.toThrow();
   await expect(settings.set([{ notifications: true }, 2])).rejects.toThrow();
@@ -63,14 +63,62 @@ test('设置只通过核心写入，自启只交给系统，数量错误不产�
   expect(updated).toHaveBeenCalledTimes(2);
 });
 test('联网的专用入口：参数个数和类型先查，内容交给核心；普通设置补丁不认联网字段', async () => {
-  const mock = { readSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), networkAllowed: false })), writeSettings: vi.fn(async () => {}), setNetworkAllowed: vi.fn(async () => {}), getLogin: () => false, setLogin: vi.fn() }, updated = vi.fn(async () => {});
-  const settings = settingsActions(mock, updated);
+  const mock = { readSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), vendors: effectiveVendors(undefined), networkAllowed: false, machinesAllowed: false })), writeSettings: vi.fn(async () => {}), setNetworkAllowed: vi.fn(async () => {}), setMachinesAllowed: vi.fn(async () => {}), getLogin: () => false, setLogin: vi.fn() }, updated = vi.fn(async () => {});
+  const settings = settingsActions({ ...mock, confirmMachines: async () => true }, updated);
   for (const bad of [[], ['true'], [1], [true, 1]]) await expect(settings.allowNetwork(bad)).rejects.toThrow();
   expect(mock.setNetworkAllowed).not.toHaveBeenCalled(); expect(updated).not.toHaveBeenCalled();
   expect((await settings.allowNetwork([true])).networkAllowed).toBe(false);
   expect(mock.setNetworkAllowed).toHaveBeenCalledWith(true);
   expect(updated).toHaveBeenCalledTimes(1);
-  expect(() => settingsPatch({ network: {} })).toThrow(); expect(() => settingsPatch({ networkAllowed: false })).toThrow();
+  expect(() => settingsPatch({ network: {} })).toThrow(); expect(() => settingsPatch({ networkAllowed: false, machinesAllowed: false })).toThrow();
+});
+test('多台电脑的专用入口：总开关单独保存；配对、添加、试连的参数先查，同一时间只做一件', async () => {
+  const mock = { readSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), vendors: effectiveVendors(undefined), networkAllowed: false, machinesAllowed: true })), writeSettings: vi.fn(async () => {}), setNetworkAllowed: vi.fn(async () => {}), setMachinesAllowed: vi.fn(async () => {}), confirmMachines: vi.fn(async () => true), machinesChanged: vi.fn(), getLogin: () => false, setLogin: vi.fn() }, updated = vi.fn(async () => {});
+  const settings = settingsActions(mock, updated);
+  for (const bad of [[], ['true'], [1], [true, 1]]) await expect(settings.allowMachines(bad)).rejects.toThrow();
+  // 打开前先问主人（系统确认框）；点取消什么都不改，也不发新看板。关掉不用问。
+  mock.confirmMachines.mockResolvedValueOnce(false);
+  await settings.allowMachines([true]);
+  expect(mock.setMachinesAllowed).not.toHaveBeenCalled(); expect(updated).not.toHaveBeenCalled();
+  await settings.allowMachines([false]); expect(mock.confirmMachines).toHaveBeenCalledTimes(1); expect(mock.setMachinesAllowed).toHaveBeenLastCalledWith(false);
+  mock.setMachinesAllowed.mockClear(); updated.mockClear();
+  expect(mock.setMachinesAllowed).not.toHaveBeenCalled();
+  expect((await settings.allowMachines([true])).machinesAllowed).toBe(true);
+  expect(mock.setMachinesAllowed).toHaveBeenCalledWith(true); expect(updated).toHaveBeenCalledTimes(1);
+  // 取消时不通知；真改了才通知后台（打开时立刻看要不要补做自检）。
+  expect(mock.machinesChanged.mock.calls).toEqual([[false], [true]]);
+  expect(() => settingsPatch({ machinesAllowed: true })).toThrow();
+
+  let release = () => {};
+  const hello = { name: 'mini', version: '0.3.1', machinesOn: true, selfcheck: { ok: true, note: '自检通过', at: 'x' }, known: ['secret'] };
+  const core = {
+    list: vi.fn(async () => ({ address: 'me@mac.local', machines: [], commanders: [] })), pairingText: vi.fn(async () => 'xagents-pair 1 mac ssh-ed25519 AAAA'), address: vi.fn(async () => 'me@mac.local'), copy: vi.fn(),
+    add: vi.fn(() => new Promise<typeof hello>(done => { release = () => done(hello); })), check: vi.fn(async () => hello), remove: vi.fn(async () => {}), accept: vi.fn(async () => ({ name: 'mac', key: 'k', added: 't' })), revoke: vi.fn(async () => {}),
+    pairingName: vi.fn((text: string) => { if (!text.startsWith('xagents-pair')) throw new Error('配对文字不对'); return 'mac'; }), confirmPair: vi.fn(async () => true),
+  }, changed = vi.fn(async () => {});
+  const machines = machinesActions(core, changed);
+  await expect(machines.list([1])).rejects.toThrow('参数数量'); await machines.list([]);
+  await expect(machines.copy(['secret'])).rejects.toThrow('只能复制');
+  await machines.copy(['pairing']); expect(core.copy).toHaveBeenLastCalledWith('xagents-pair 1 mac ssh-ed25519 AAAA');
+  await machines.copy(['address']); expect(core.copy).toHaveBeenLastCalledWith('me@mac.local');
+  for (const bad of [[], ['mini'], [1, 'a@b'], ['', 'a@b'], ['x'.repeat(33), 'a@b'], ['mini', 'a'.repeat(601)]]) await expect(machines.add(bad)).rejects.toThrow();
+  expect(core.add).not.toHaveBeenCalled();
+  const adding = machines.add(['mini', 'me@mini.local ssh-ed25519 AAAA']);
+  await expect(machines.check(['mini'])).rejects.toThrow('正在处理上一件');
+  release();
+  // 送回窗口的只有该看的几项，对方报的已有提交等不带。
+  expect(await adding).toEqual({ name: 'mini', version: '0.3.1', machinesOn: true, selfcheck: { ok: true, note: '自检通过' } });
+  expect(changed).toHaveBeenCalledTimes(1);
+  await machines.check(['mini']); expect(changed).toHaveBeenCalledTimes(1);
+  await expect(machines.accept(['x'.repeat(1001)])).rejects.toThrow();
+  // 配对：格式不对不弹确认框；主人点取消回 null、不改 authorized_keys；同意才配。
+  await expect(machines.accept(['hello'])).rejects.toThrow('配对文字不对'); expect(core.confirmPair).not.toHaveBeenCalled();
+  core.confirmPair.mockResolvedValueOnce(false);
+  expect(await machines.accept(['xagents-pair 1 mac ssh-ed25519 AAAA'])).toBeNull(); expect(core.accept).not.toHaveBeenCalled();
+  expect(core.confirmPair).toHaveBeenLastCalledWith('mac');
+  expect(await machines.accept(['xagents-pair 1 mac ssh-ed25519 AAAA'])).toEqual({ name: 'mac' });
+  await machines.revoke(['mac']); await machines.remove(['mini']);
+  expect(core.revoke).toHaveBeenCalledWith('mac'); expect(core.remove).toHaveBeenCalledWith('mini');
 });
 test('启动只建立基线，后续结论各一次；重启、反复推送和关开通知不补发；做完和出错不发', async () => {
   const path = await directory(), send = vi.fn(), track = await notificationTracker(path, send), view = fixtureView();
@@ -228,9 +276,9 @@ describe('界面：文案与设置', () => {
   });
   test('取色：拖动时不保存，松手才存；保存中来的新值存完再存最新的一个；保存时不禁用整组', async () => {
     const calls: SettingsPatch[] = [], finishes: (() => void)[] = [];
-    let current: Values = { keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), networkAllowed: false };
+    let current: Values = { keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: effectiveWorkers(undefined), vendors: effectiveVendors(undefined), networkAllowed: false, machinesAllowed: false };
     window.xa = fixtureBridge({ setSettings: vi.fn((patch: SettingsPatch) => new Promise<Values>(resolve => {
-      calls.push(patch); finishes.push(() => { current = { ...current, ...patch, workers: { ...current.workers, ...patch.workers } }; resolve(current); });
+      calls.push(patch); finishes.push(() => { current = { ...current, ...patch, workers: { ...current.workers, ...patch.workers }, vendors: { ...current.vendors, ...patch.vendors } }; resolve(current); });
     })) });
     const { act, fireEvent, render, screen, waitFor } = ui;
     render(<settings.Settings close={() => {}} />);

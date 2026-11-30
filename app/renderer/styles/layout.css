@@ -178,7 +178,7 @@ h3.sec { font-size: var(--fs-sm); font-weight: 600; color: var(--muted); letter-
 }
 
 /* ---------- 设置里的“选手与模型”：按厂家分组，组内一张对齐的表（列宽同一份，表头只在页面顶部出现一次） ---------- */
-.wk { --wk-cols: minmax(0, 1fr) 52px 52px 60px 60px 60px; }
+.wk { --wk-on-col: 60px; --wk-cols: minmax(0, 1fr) 52px 52px 60px 60px var(--wk-on-col); }
 .wk-unlisted { margin: var(--sp-3) var(--sp-1) 0; font-size: var(--fs-sm); color: var(--faint); }
 .wk-hint { margin: 0 0 var(--sp-3); font-size: var(--fs-sm); color: var(--muted); }
 /* 上面有“派活限制”一组时，和它隔开一段，这句明确属于下面的选手表。 */
@@ -190,9 +190,9 @@ h3.sec { font-size: var(--fs-sm); font-weight: 600; color: var(--muted); letter-
 .wk-cols > span { text-align: center; white-space: nowrap; }
 .wk-cols > span:first-child { text-align: left; }
 .wk-cols > [title] { text-decoration: underline dotted; text-underline-offset: var(--sp-1); cursor: help; }
-/* 组头：图标 + 厂家名 + 淡色额度（占满中间，放不下省略）+ 右边“管理模型”按钮。 */
+/* 组头：图标 + 厂家名 + 淡色额度（占满中间，放不下省略）+ 与下方“启用”列严格对齐的 AI 总开关。 */
 .wk-quota { flex: 1; margin-left: var(--sp-1); font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
-.wk-manage { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); font-weight: 400; white-space: nowrap; }
+.wk-head-switch { flex: none; width: var(--wk-on-col); display: flex; justify-content: center; }
 .wk-new { padding: 0 var(--sp-1); border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: var(--fs-xs); line-height: 1.5; }
 /* 管理模型（窄弹窗）：概况行 + 搜索钉在上面，清单自己滚动。 */
 .mp { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -226,6 +226,11 @@ h3.sec { font-size: var(--fs-sm); font-weight: 600; color: var(--muted); letter-
 .wk-row > :not(:first-child) { justify-self: center; }
 .wk-model { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .wk-row[data-off] .wk-model { opacity: .55; }
+.wk-group-off .setting-group-head > :not(.wk-head-switch) { opacity: .55; }
+.wk-manage-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; min-height: 38px; padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-3); border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.wk-manage-row:hover { background: var(--sunk); color: var(--text); }
+.wk-manage-info { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.wk-manage-go { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text); font-weight: 500; white-space: nowrap; }
 
 /* ---------- 表现页仪表盘（docs/ui-spec.md 第 15 节） ---------- */
 .dash-filters { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin: 0 0 var(--sp-4); }

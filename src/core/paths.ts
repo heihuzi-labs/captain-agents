@@ -26,7 +26,7 @@ export function resolveToolRoot(moduleUrl = import.meta.url, runtime: PlatformPr
   return sourceRoot;
 }
 export const toolRoot = resolveToolRoot();
-// 只给桌面入口调用；不启动登录 shell，也不改变原 PATH 的优先级。
+// 只给桌面入口和远程入口（别的电脑经远程登录调来）调用：两处的 PATH 都只有系统目录。不启动登录 shell，也不改变原 PATH 的优先级。
 export function desktopPath(current: string | undefined, home = homedir(), isDirectory = (path: string) => {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }, implementation = path) {

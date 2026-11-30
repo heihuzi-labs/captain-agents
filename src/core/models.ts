@@ -6,8 +6,13 @@ export { readModelsCache } from './model-cache.ts';
 import type { DiscoveredModel, Effort, ModelsCache, ModelsConfig } from './roster.ts';
 import type { ViewModels } from './view-types.ts';
 import { codexPath } from './workers.ts';
-import { launchModels, isolationOf, isolations, vendorOf, vendors, channelNames, specFor, whos, spec, isBuiltin, isKept, isManualModel, modelGone, isModelName, setModelsCatalog } from './roster.ts';
+import { launchModels, isolationOf, isolations, vendorOf, vendors, channelNames, specFor, whos, spec, isBuiltin, isKept, isManualModel, modelGone, isModelName, setModelsCatalog, keptWhos } from './roster.ts';
+import { listedProviders } from './listed.ts';
+import type { Listed, ListedOptions } from './listed.ts';
+import { readSettings } from './settings.ts';
+import type { Settings } from './settings.ts';
 import { cleanTerminal, executeQuery, grokEnvironment } from './quota.ts';
+import type { Isolation } from './roster.ts';
 import type { Provider, QueryExecutor } from './quota.ts';
 import type { Who } from './job.ts';
 
@@ -37,8 +42,14 @@ export function parseTextModels(raw: string, provider: 'grok' | 'cursor'): Model
   if (!models.size && !recognizedList) throw new Error('未识别到 Claude、GPT 或 Grok 的模型列表');
   return [...models.values()];
 }
-export async function queryModels(execute: QueryExecutor = executeQuery): Promise<ModelResult[]> {
-  return Promise.all(isolations.map(async provider => {
+export function activeModelChannels(listed: Listed, policy: Pick<Settings, 'workers' | 'vendors'>): Isolation[] {
+  return isolations.filter(iso => listed.some(p => p.icon === iso && p.reason === null)
+    && policy.vendors[iso] !== false
+    && keptWhos.some(who => vendorOf(who) === iso && policy.workers[who]?.enabled));
+}
+export async function queryModels(execute: QueryExecutor = executeQuery, options: { channels?: Isolation[] } = {}): Promise<ModelResult[]> {
+  const targets = options.channels ?? isolations;
+  return Promise.all(targets.map(async provider => {
     // “当前”= 派活工作台按选手、强度、快速版会实际启动的每一个模型名，全部来自选手清单。
     // DeepSeek 的模型不在 Codex 自带的列表里，这里不核对（简单版）；它的模型名以 roster.ts 里写明的核对结果为准。
     const current = launchModels().filter(m => isolationOf(m.who) === provider && vendorOf(m.who) === provider).map(m => ({ ...m, present: null as boolean | null }));
@@ -83,20 +94,31 @@ export function normalizeModels(channel: Provider, models: Model[]): DiscoveredM
   }
   return [...out.values()].filter(m => m.efforts.length);
 }
-export async function refreshModels(execute: QueryExecutor = executeQuery): Promise<ModelsCache> {
+export async function refreshModels(execute: QueryExecutor = executeQuery, options: { channel?: Isolation; listed?: ListedOptions } = {}): Promise<ModelsCache> {
+  const [listed, policy] = await Promise.all([listedProviders(options.listed), readSettings()]);
+  let channels: Isolation[];
+  if (options.channel !== undefined) {
+    if (!isolations.includes(options.channel)) throw new Error('这个通道不支持自动发现模型。');
+    const found = listed.find(p => p.icon === options.channel);
+    if (found?.reason) throw new Error(found.reason);
+    if (policy.vendors[options.channel] === false) throw new Error(`主人在设置里关掉了 ${channelNames[options.channel]}。`);
+    channels = [options.channel];
+  } else {
+    channels = activeModelChannels(listed, policy);
+  }
   // 与额度共用 cache 目录的登记锁；查询在锁外并行，失败时在锁内读取最新旧名单。
-  const results = await queryModels(execute);
+  const results = channels.length ? await queryModels(execute, { channels }) : [];
   return withLock(paths().cache, async () => {
     const previous = await readModelsCache();
-    const cache = modelsCacheFrom(results, previous);
+    const cache = modelsCacheFrom(results, previous, options.channel === undefined);
     await writeJson(join(paths().cache, 'models.json'), cache);
     setModelsCatalog(cache);
     return cache;
-  });
+  }, 35_000);
 }
 // 刷新名单，并给第一次问到的通道记下基线（见 settings.ts 的 baselineSeenModels）。命令行和桌面应用都走这里。
-export async function refreshModelsWithBaseline(execute: QueryExecutor = executeQuery): Promise<ModelsCache> {
-  const cache = await refreshModels(execute);
+export async function refreshModelsWithBaseline(execute: QueryExecutor = executeQuery, options: { channel?: Isolation; listed?: ListedOptions } = {}): Promise<ModelsCache> {
+  const cache = await refreshModels(execute, options);
   const { baselineSeenModels } = await import('./settings.ts');
   await baselineSeenModels(cache);
   return cache;
@@ -127,11 +149,12 @@ export function viewModels(config: ModelsConfig, cache: ModelsCache | null): Vie
   }) };
 }
 
-export function modelsCacheFrom(results: ModelResult[], previous: ModelsCache | null): ModelsCache {
-  const at = new Date().toISOString();
-  const cache: ModelsCache = { at, channels: {} };
+export function modelsCacheFrom(results: ModelResult[], previous: ModelsCache | null, full = true): ModelsCache {
+  const nowIso = new Date().toISOString();
+  const at = full ? nowIso : (previous?.at ?? new Date(0).toISOString());
+  const cache: ModelsCache = { at, channels: { ...(previous?.channels ?? {}) } };
   for (const result of results) cache.channels[result.provider] = {
-    at, models: result.error === undefined ? normalizeModels(result.provider, result.models) : previous?.channels[result.provider]?.models ?? [],
+    at: nowIso, models: result.error === undefined ? normalizeModels(result.provider, result.models) : previous?.channels[result.provider]?.models ?? [],
     ...(result.error !== undefined ? { error: result.error } : {}),
   };
   return cache;

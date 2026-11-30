@@ -1,13 +1,40 @@
-import { allowedEfforts, isWho, spec, supportsFast, whos, isKept, modelGone, vendorOf, channelNames } from './roster.ts';
-import type { Effort, Who } from './roster.ts';
+import { allowedEfforts, channelNames, channelTemplates, isChannel, isolations, isWho, isKept, modelGone, spec, supportsFast, vendorOf, vendors, whos } from './roster.ts';
+import type { Effort, Isolation, Vendor, Who } from './roster.ts';
 
 export type WorkerPolicy = { enabled: boolean; efforts: Effort[]; fast: boolean };
 export type WorkersPolicy = Record<Who, WorkerPolicy>;
+export type VendorsPolicy = Record<Vendor, boolean>;
 export const effortNames: Record<Effort, string> = { medium: '中档', high: '高档', xhigh: '超高档' };
 const order: Effort[] = ['medium', 'high', 'xhigh'];
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object'
   && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const defaults = (who: Who): WorkerPolicy => ({ enabled: true, efforts: allowedEfforts(who), fast: supportsFast(who) });
+export const defaultVendors = (): VendorsPolicy => Object.fromEntries(vendors.map(vendor => [vendor, true])) as VendorsPolicy;
+
+export function effectiveVendors(stored: unknown): VendorsPolicy {
+  const result = Object.fromEntries(vendors.map(vendor => {
+    const raw = object(stored) && Object.hasOwn(stored, vendor) ? stored[vendor] : undefined;
+    return [vendor, typeof raw === 'boolean' ? raw : true];
+  })) as VendorsPolicy;
+  return vendors.some(vendor => result[vendor]) ? result : defaultVendors();
+}
+
+export function validateVendorsPatch(patch: unknown): Partial<VendorsPolicy> {
+  if (!object(patch)) throw new Error('AI 开关设置格式不对，请按厂家提交开关。');
+  const next: Partial<VendorsPolicy> = {};
+  for (const [vendor, value] of Object.entries(patch)) {
+    if (!isChannel(vendor)) throw new Error(`不认识的 AI 通道 ${vendor}。`);
+    if (typeof value !== 'boolean') throw new Error(`${channelNames[vendor]} 的总开关只能是开或关。`);
+    next[vendor] = value;
+  }
+  return next;
+}
+
+export const isWorkerActive = (workers: WorkersPolicy, vendorsPolicy: VendorsPolicy | undefined, who: Who): boolean =>
+  (vendorsPolicy ? vendorsPolicy[vendorOf(who)] !== false : true) && Boolean(workers[who]?.enabled);
+
+export const enabledIsolations = (vendorsPolicy: VendorsPolicy): Isolation[] =>
+  isolations.filter(iso => vendors.some(vendor => channelTemplates[vendor].isolation === iso && vendorsPolicy[vendor]));
 
 function workerPolicy(who: Who, value: unknown): WorkerPolicy {
   const name = spec(who).name;
@@ -44,11 +71,12 @@ export function validateWorkersPatch(patch: unknown): WorkersPolicy {
   return workers;
 }
 
-export function checkChoice(policy: WorkersPolicy, choice: { who: Who; effort: Effort; fast?: boolean }): void {
+export function checkChoice(policy: WorkersPolicy, choice: { who: Who; effort: Effort; fast?: boolean }, vendorsPolicy?: VendorsPolicy): void {
   const { who, effort, fast } = choice;
   if (!isWho(who)) throw new Error(`不认识选手 ${who}，请换一位。`);
   const worker = policy[who], name = spec(who).name;
   if (!isKept(who)) throw new Error(`主人没有保留 ${name}，请换一位。`);
+  if (vendorsPolicy && !vendorsPolicy[vendorOf(who)]) throw new Error(`主人在设置里关掉了 ${channelNames[vendorOf(who)]}，请换一位选手。`);
   if (modelGone(who)) throw new Error(`${name} 的模型 ${spec(who).model} 已经不在 ${channelNames[vendorOf(who)]} 的名单里，请主人在设置里换一个。`);
   if (!worker?.enabled) throw new Error(`主人在设置里关掉了 ${name}，请换一位选手。`);
   if (!allowedEfforts(who).includes(effort) || !worker.efforts.includes(effort)) {

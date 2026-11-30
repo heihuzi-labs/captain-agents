@@ -2,7 +2,7 @@ import { listedProviders, listedWho, unlistedLine } from '../core/listed.ts';
 import { codexEndpoint } from '../core/endpoint.ts';
 import { recordRealCheck } from '../core/real.ts';
 import { fileURLToPath } from 'node:url';
-import { ensureHome } from '../core/paths.ts';
+import { desktopPath, ensureHome } from '../core/paths.ts';
 import { hasCode } from '../core/fsx.ts';
 import { addProject, listProjects, loadProject, setArchived, setProjectLabel } from '../core/project.ts';
 import { checkProject } from '../core/project-check.ts';
@@ -28,18 +28,20 @@ import { dashboard, ranges } from '../core/dashboard.ts';
 import { formatReport } from './report.ts';
 import { profilesTable } from './profiles.ts';
 import { listJobs } from '../core/job.ts';
-import { queryQuota } from '../core/quota.ts';
+import { activeQuotaProviders, queryQuota } from '../core/quota.ts';
 import { formatQuota } from './quota.ts';
-import { queryModels, refreshModelsWithBaseline, readModelsCache, viewModels, modelsCacheFrom } from '../core/models.ts';
+import { activeModelChannels, queryModels, refreshModelsWithBaseline, readModelsCache, viewModels, modelsCacheFrom } from '../core/models.ts';
 import { formatModels, formatDiscoveredModels } from './models.ts';
-import { whos, fastWhos, spec, keptWhos } from '../core/roster.ts';
+import { whos, fastWhos, spec, keptWhos, vendorOf } from '../core/roster.ts';
 import { readSettings, loadConfiguredRoster } from '../core/settings.ts';
 import { effortNames } from '../core/policy.ts';
 import { slimOld } from '../core/slim.ts';
 import { chatNew, chatList, chatLog, chatSay, chatControl, chatWait } from './chat.ts';
 import { teamStart, teamStatus, teamLog, teamSay, teamRound, teamStop } from './team.ts';
+import { machinesHelp, machineCommand, runOn, parseRemoteId, forwardCollect, forwardStop, forwardClean, forwardVerify, forwardReal, forwardDecide, forwardRate } from './machines.ts';
+import { forward } from '../core/machines.ts';
 
-const help = () => `派活工作台：登记、派发和收集本机助手的任务。
+const help = (machines = '') => `派活工作台：登记、派发和收集本机助手的任务。
   xagents intro   # 打印给其他 AI 的对接提示词（贴进它的对话，它就知道先读手册）
   xagents connect   # 看各家 AI 的接入状态
   xagents connect <claude|codex|grok|cursor|dsh> [--undo]   # 接入；--undo 撤下（dsh 是 DeepSeek Harness）
@@ -58,7 +60,7 @@ const help = () => `派活工作台：登记、派发和收集本机助手的任
   xagents models [refresh]
   xagents workers
     查看主人允许的选手、强度、快速版、当前派活限制和联网总开关
-  xagents run <题目文件> --summary "一两句要做什么" --who 选手:强度[:fast] [--who …] [--project 名字] [--base 提交] [--kind 类型] [--title 标题] [--ro] [--force] [--dirty-ok] [--real ["一句说明"]]
+  xagents run <题目文件> --summary "一两句要做什么" --who 选手:强度[:fast] [--who …] [--project 名字] [--base 提交] [--kind 类型] [--title 标题] [--ro] [--force] [--dirty-ok] [--real ["一句说明"]]${machines}
   xagents chat new <项目> --member 选手:强度[:fast][:ro] [--member …] [--title 群名] [--hops N]
   xagents chat list
   xagents chat log <群号> [--all]   # 缺省最近 20 条
@@ -159,8 +161,18 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   try {
     await loadConfiguredRoster();
     const [cmd, ...rest] = args;
-    if (!cmd || cmd === '--help' || cmd === 'help') { console.log(help()); return 0; }
+    if (!cmd || cmd === '--help' || cmd === 'help') { console.log(help(await machinesHelp())); return 0; }
     await ensureHome();
+    // 别的电脑经远程登录连进来时唯一能跑的入口（authorized_keys 里那一行写死了它）；不在 --help 里。
+    // 远程会话的 PATH 只有系统目录（没有 Homebrew），项目的准备、验收命令会找不到 node、npm：和桌面入口一样补上常见的几处。
+    if (cmd === 'remote') { process.env.PATH = desktopPath(process.env.PATH); const { remoteMain } = await import('../core/remote.ts'); return remoteMain(rest); }
+    if (cmd === 'machine') return machineCommand(rest);
+    if (cmd === 'fetch') {
+      arity(rest, 1);
+      const ref = parseRemoteId(rest[0]);
+      if (!ref) throw new Error('fetch 只用于别的电脑上的活：xagents fetch <电脑名:任务号>。本机的活用 xagents collect。');
+      await forwardCollect(ref, false); return 0;
+    }
     if (cmd === 'intro') { arity(rest, 0); process.stdout.write(INTRO_TEXT); return 0; }
     if (cmd === 'connect') {
       const p = parse(rest, [], ['undo']);
@@ -194,11 +206,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       arity(rest, 0);
       if (process.platform === 'win32') { console.log(WINDOWS_NO_SELFCHECK); return 0; }
       const result = await selfcheck(); await reconcileSafely();
-      console.log(`${result.ok ? '自检通过' : '自检没过'}：${result.note}`); return result.ok ? 0 : 1;
+      console.log(result.none ? result.note : `${result.ok ? '自检通过' : '自检没过'}：${result.note}`); return result.ok ? 0 : 1;
     }
     if (cmd === 'verify') {
       const p = parse(rest, ['skip']); arity(p.positional, 1);
       const skip = p.one('skip');
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) {
+        if (skip !== undefined) { await forward(ref, 'verify', { skip }); console.log(`已记下不验收的理由：${p.positional[0]}`); return 0; }
+        return forwardVerify(ref);
+      }
       if (skip !== undefined) { await skipVerify(p.positional[0], skip); await reconcileSafely(); console.log(`已记下不验收的理由：${p.positional[0]}`); return 0; }
       const result = await verify(p.positional[0]); await reconcileSafely();
       console.log(checkFor(result)?.label); for (const step of result.steps) console.log(`${step.cmd}：${step.summary}`); return result.ok ? 0 : 1;
@@ -209,19 +226,30 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (Number(p.switches.has('pass')) + Number(p.switches.has('fail')) + Number(skip !== undefined) !== 1) throw new Error('请只选 --pass、--fail、--skip 其中一种。');
       if (skip !== undefined && (p.one('note') !== undefined || p.options.shot)) throw new Error('--skip 不能同时带 --note 或 --shot。');
       if (skip === undefined && p.one('note') === undefined) throw new Error('请用 --note 写明真实验收结果。');
-      await recordRealCheck(p.positional[0], skip !== undefined ? { skip } : { ok: p.switches.has('pass'), note: p.one('note')!, shots: p.options.shot });
+      const input = skip !== undefined ? { skip } : { ok: p.switches.has('pass'), note: p.one('note')!, shots: p.options.shot };
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) await forwardReal(ref, input); else await recordRealCheck(p.positional[0], input);
       console.log(`已记下真实验收：${p.positional[0]}（${skip !== undefined ? '不需要' : p.switches.has('pass') ? '通过' : '没过'}）`); return 0;
     }
     if (cmd === 'adopt' || cmd === 'drop') {
-      const p = parse(rest, cmd === 'adopt' ? ['note', 'merged'] : ['note']); arity(p.positional, 1); console.log(await decisionMessage(await decide(p.positional[0], cmd, p.one('note'), 'lead', cmd === 'adopt' ? p.one('merged') : undefined))); await reconcileSafely(); return 0;
+      const p = parse(rest, cmd === 'adopt' ? ['note', 'merged'] : ['note']); arity(p.positional, 1);
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) { await forwardDecide(ref, cmd, p.one('note'), p.one('merged')); return 0; }
+      console.log(await decisionMessage(await decide(p.positional[0], cmd, p.one('note'), 'lead', cmd === 'adopt' ? p.one('merged') : undefined))); await reconcileSafely(); return 0;
     }
     if (cmd === 'inbox') { arity(rest, 0); await inbox(); return 0; }
     if (cmd === 'handled') {
-      const p = parse(rest); arity(p.positional, 1); await markHandled(p.positional[0]);
+      const p = parse(rest); arity(p.positional, 1);
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) { await forward(ref, 'handled'); console.log(`已记下照办完成：${p.positional[0]}`); return 0; }
+      await markHandled(p.positional[0]);
       await reconcileSafely(); console.log(`已记下照办完成：${p.positional[0]}`); return 0;
     }
     if (cmd === 'reply') {
-      const p = parse(rest); arity(p.positional, 2); await addComment(p.positional[0], p.positional[1], 'lead');
+      const p = parse(rest); arity(p.positional, 2);
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) { await forward(ref, 'reply', { text: p.positional[1] }); console.log(`已回复：${p.positional[0]}`); return 0; }
+      await addComment(p.positional[0], p.positional[1], 'lead');
       await reconcileSafely(); console.log(`已回复：${p.positional[0]}`); return 0;
     }
     if (cmd === 'stats') { arity(rest, 0); console.log(statsTable(stats(await listJobs(true)))); return 0; }
@@ -229,11 +257,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       const p = parse(rest, ['score', 'good', 'improve', 'tag', 'external'], [], ['tag']); arity(p.positional, 1);
       const score = p.one('score');
       if (score !== undefined && !/^[1-5]$/.test(score)) throw new Error('--score 只能填写 1–5 的整数。');
-      await rate(p.positional[0], { score: score === undefined ? undefined : Number(score), good: p.one('good'), improve: p.one('improve'), tags: p.options.tag, external: p.one('external') });
+      const options = { score: score === undefined ? undefined : Number(score), good: p.one('good'), improve: p.one('improve'), tags: p.options.tag, external: p.one('external') };
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) await forwardRate(ref, options); else await rate(p.positional[0], options);
       console.log(`已记下评价：${p.positional[0]}`); return 0;
     }
     if (cmd === 'report') {
-      if (rest.length === 1 && rest[0] === '--help') { console.log(help()); return 0; }
+      if (rest.length === 1 && rest[0] === '--help') { console.log(help(await machinesHelp())); return 0; }
       const p = parse(rest, ['range', 'project'], ['json']); arity(p.positional, 0);
       const value = p.one('range') ?? '7d', range = ranges.find(r => r === value);
       if (!range) throw new Error('--range 只能填写 today（今天）、7d（近 7 天）或 30d（近 30 天）。');
@@ -247,25 +277,38 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     if (cmd === 'quota') {
       const p = parse(rest, [], ['json']); arity(p.positional, 0);
-      const quota = await queryQuota();
-      console.log(p.switches.has('json') ? JSON.stringify(quota, null, 2) : formatQuota(quota, (await codexEndpoint()).custom)); return 0;
+      const endpoint = await codexEndpoint(), settings = await readSettings(), listed = await listedProviders();
+      const quota = await queryQuota({ endpoint });
+      if (p.switches.has('json')) { console.log(JSON.stringify(quota, null, 2)); return 0; }
+      console.log(formatQuota(quota, endpoint.custom));
+      const active = activeQuotaProviders(listed, endpoint, settings);
+      const skipped = listed.filter(l => l.reason === null && !(l.icon === 'codex' && endpoint.custom) && !active.includes(l.icon)).map(l => l.name);
+      if (skipped.length) console.log(`已跳过已关闭或无启用模型的 AI：${skipped.join('、')}。`);
+      return 0;
     }
     if (cmd === 'models') {
       if (rest.length && (rest.length !== 1 || rest[0] !== 'refresh')) throw new Error('模型命令只支持 xagents models 或 xagents models refresh。');
+      const settings = await readSettings(), listed = await listedProviders();
       let cache = await readModelsCache();
       if (rest[0] === 'refresh') cache = await refreshModelsWithBaseline();
-      else { const results = await queryModels(); console.log(formatModels(results)); cache = modelsCacheFrom(results, cache); }
-      const { models } = await readSettings();
-      console.log(formatDiscoveredModels(viewModels(models, cache)));
+      else {
+        const active = activeModelChannels(listed, settings);
+        const results = active.length ? await queryModels(undefined, { channels: active }) : [];
+        if (results.length) console.log(formatModels(results));
+        cache = modelsCacheFrom(results, cache);
+        const skipped = listed.filter(l => l.reason === null && !active.includes(l.icon)).map(l => l.name);
+        if (skipped.length) console.log(`已跳过已关闭或无启用模型的 AI：${skipped.join('、')}。`);
+      }
+      console.log(formatDiscoveredModels(viewModels(settings.models, cache)));
       return 0;
     }
     if (cmd === 'workers') {
       arity(rest, 0);
-      const { workers, limits, networkAllowed } = await readSettings();
+      const { workers, vendors, limits, networkAllowed } = await readSettings();
       const listed = await listedProviders();
       console.log(table(['选手', '模型', '允许的强度', '快速版', '开关'], keptWhos.filter(who => listedWho(listed, who)).map(who => {
         const worker = workers[who], s = spec(who);
-        return [`${s.name}（${who}）`, s.shown, worker.efforts.map(e => `${e}（${effortNames[e]}）`).join('、'), worker.fast ? '允许' : '未开放', worker.enabled ? '开启' : '关闭'];
+        return [`${s.name}（${who}）`, s.shown, worker.efforts.map(e => `${e}（${effortNames[e]}）`).join('、'), worker.fast ? '允许' : '未开放', vendors[vendorOf(who)] === false ? '关闭（AI 已关闭）' : worker.enabled ? '开启' : '关闭'];
       })));
       console.log(`派活限制：同时最多 ${limits.maxRunning} 件；${limits.quotaStop === null ? '额度不设停派线（主人在设置里关掉了）' : `额度用到 ${limits.quotaStop}% 停派`}（设置 → 选手与模型）`);
       console.log(`选手联网：${networkAllowed ? '开（打开后网络完全不限）' : '关'}（设置 → 联网）`);
@@ -303,7 +346,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       return 0;
     }
     if (cmd === 'chat') {
-      if (rest.length === 1 && rest[0] === '--help') { console.log(help()); return 0; }
+      if (rest.length === 1 && rest[0] === '--help') { console.log(help(await machinesHelp())); return 0; }
       if (rest[0] === 'new') {
         const p = parse(rest.slice(1), ['member', 'title', 'hops'], [], ['member']); arity(p.positional, 1);
         const hops = p.one('hops');
@@ -321,7 +364,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       throw new Error('chat 命令只支持 new、list、log、say、stop、close、clean 和 wait，请运行 xagents --help。');
     }
     if (cmd === 'team') {
-      if (rest.length === 1 && rest[0] === '--help') { console.log(help()); return 0; }
+      if (rest.length === 1 && rest[0] === '--help') { console.log(help(await machinesHelp())); return 0; }
       if (!rest.length) throw new Error('team 命令只支持 start、status、log、say、round 和 stop，请运行 xagents --help。');
       if (rest[0] === 'start') {
         const p = parse(rest.slice(1), ['writer', 'reviewer', 'summary', 'project', 'base', 'kind', 'title', 'rounds', 'minutes'], ['force', 'dirty-ok'], [], ['real']);
@@ -359,7 +402,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       throw new Error('team 命令只支持 start、status、log、say、round 和 stop，请运行 xagents --help。');
     }
     if (cmd === 'run') {
-      const p = parse(rest, ['who', 'kind', 'title', 'summary', 'project', 'base'], ['ro', 'force', 'dirty-ok'], ['who'], ['real']); arity(p.positional, 1);
+      const p = parse(rest, ['who', 'kind', 'title', 'summary', 'project', 'base', 'on'], ['ro', 'force', 'dirty-ok'], ['who'], ['real']); arity(p.positional, 1);
+      if (p.one('on') !== undefined) {
+        // 派到别的电脑不认 --force：那台的额度停派线只归那台的主人管，这台放宽不了（设计稿第 2 节）。
+        if (p.switches.has('force')) throw new Error('派到别的电脑不能用 --force：那台的额度停派线只有那台的主人能调。');
+        return runOn(p.one('on')!, p.positional[0], { who: p.options.who || [], summary: p.one('summary'), kind: p.one('kind'), title: p.one('title'), project: p.one('project'), base: p.one('base'), ro: p.switches.has('ro'), dirtyOk: p.switches.has('dirty-ok'), real: p.one('real') ?? (p.switches.has('real') ? true : undefined) });
+      }
       const jobs = await dispatch(p.positional[0], { who: p.options.who || [], summary: p.one('summary'), kind: p.one('kind'), title: p.one('title'), project: p.one('project'), base: p.one('base'), ro: p.switches.has('ro'), force: p.switches.has('force'), dirtyOk: p.switches.has('dirty-ok'), real: p.one('real') ?? (p.switches.has('real') ? true : undefined) });
       console.log(table(['任务号', '选手', '副本位置'], jobs.map(j => [j.id, j.who, j.worktree])));
       for (const j of jobs) if (j.network === true && j.state !== 'failed') {
@@ -382,14 +430,18 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       const p = parse(rest);
       if (cmd === 'wait') { arity(p.positional, 1, 50); return await wait(p.positional); }
       arity(p.positional, 1);
+      const ref = parseRemoteId(p.positional[0]);
+      if (ref) { if (cmd === 'collect') await forwardCollect(ref, true); else await forwardStop(ref); return 0; }
       if (cmd === 'collect') await collect(p.positional[0]); else await stop(p.positional[0]); return 0;
     }
     if (cmd === 'clean') {
       const p = parse(rest, [], ['done']); arity(p.positional, p.switches.has('done') ? 0 : 1);
+      const ref = p.positional[0] ? parseRemoteId(p.positional[0]) : undefined;
+      if (ref) { await forwardClean(ref); return 0; }
       await clean(p.positional[0], p.switches.has('done')); return 0;
     }
     if (cmd === 'slim') {
-      if (rest.length === 1 && rest[0] === '--help') { console.log(help()); return 0; }
+      if (rest.length === 1 && rest[0] === '--help') { console.log(help(await machinesHelp())); return 0; }
       const p = parse(rest, [], ['dry-run', 'force']); arity(p.positional, 0);
       const dryRun = p.switches.has('dry-run');
       const result = await slimOld({ dryRun, force: p.switches.has('force') });

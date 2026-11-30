@@ -1,7 +1,7 @@
 import { codexEndpoint } from './endpoint.ts';
 import type { Endpoint } from './endpoint.ts';
 import { listedProviders } from './listed.ts';
-import type { ListedOptions } from './listed.ts';
+import type { Listed, ListedOptions } from './listed.ts';
 import { nodeCommand, externalEnvironment } from './node-runtime.ts';
 import { killTree, treeSpawn } from './platform.ts';
 import { spawn } from 'node:child_process';
@@ -12,22 +12,24 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { paths, toolRoot } from './paths.ts';
-import { readJson, writeJson, hasCode } from './fsx.ts';
+import { readJson, writeJson, hasCode, withLock } from './fsx.ts';
 import type { Who } from './job.ts';
-import { isolationOf, isolations, spec, vendorOf } from './roster.ts';
+import { isolationOf, isolations, keptWhos, spec, vendorOf } from './roster.ts';
 import { cursorState } from './sandbox.ts';
-import { defaultLimits } from './settings.ts';
-import type { QuotaStop } from './settings.ts';
+import { defaultLimits, readSettings } from './settings.ts';
+import type { QuotaStop, Settings } from './settings.ts';
+import { cursorToken } from './workers.ts';
 
 import type { Isolation } from './roster.ts';
 export type Provider = Isolation;
 export type QuotaBar = { label: string; used: number | null; approx?: boolean; reset: string | null; windowMinutes?: number };
-export type QuotaEntry = { name: string; icon: Provider; plan: string | null; bars: QuotaBar[]; at: string | null; error?: string; reached?: string; onDemand?: string };
+export type QuotaEntry = { name: string; icon: Provider; plan: string | null; bars: QuotaBar[]; at: string | null; checkedAt?: string; error?: string; reached?: string; onDemand?: string };
 export type QuotaSnapshot = { queriedAt: string; providers: QuotaEntry[] };
 export type QuotaSnapshots = { quota_before?: QuotaSnapshot | null; quota_after?: QuotaSnapshot | null };
 export type QueryCommand = {
   file: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number;
   input?: string; writes?: { afterMs: number; text: string }[]; complete?: (output: string) => boolean;
+  abort?: (output: string) => string | null | undefined;
   // 请求退出后等多久再整组强杀（缺省 300 毫秒）。经伪终端桥启动的要比桥自己的收尾宽限（pty-bridge.py 的 GRACE）长。
   graceMs?: number;
 };
@@ -71,9 +73,11 @@ export const executeQuery: QueryExecutor = command => new Promise((resolve, reje
   child.stderr.on('data', () => {}); // 不把可能含身份信息的原始错误输出写入缓存。
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
-    if (completed) return;
+    if (completed || failure) return;
     output += chunk;
     if (output.length > 4 * 1024 * 1024) { stop(new Error('查询输出超过 4 MB')); return; }
+    const abortReason = command.abort?.(output);
+    if (abortReason) { stop(new Error(abortReason)); return; }
     if (command.complete?.(output)) { completed = true; stop(); }
   });
   timers.push(setTimeout(() => stop(new Error('查询超时')), command.timeoutMs ?? 20_000));
@@ -187,47 +191,84 @@ export function parseCursorQuota(raw: string, at: string): QuotaEntry {
 }
 
 export const customCodexQuotaLine = 'Codex：接的是自定义接口，不查额度';
-export type QuotaOptions = ListedOptions & { endpoint?: Pick<Endpoint, 'custom'>; execute?: QueryExecutor; sessionsDir?: string; now?: Date };
-export async function queryQuota(options: QuotaOptions = {}): Promise<QuotaSnapshot> {
-  const at = (options.now ?? new Date()).toISOString(), execute = options.execute ?? executeQuery;
-  await mkdir(paths().cache, { recursive: true });
-  const endpoint = options.endpoint ?? await codexEndpoint();
+export type QuotaOptions = ListedOptions & {
+  endpoint?: Pick<Endpoint, 'custom'>; execute?: QueryExecutor; sessionsDir?: string; now?: Date;
+  providers?: Provider[]; cursorAuth?: () => Promise<void>;
+};
+export function activeQuotaProviders(listed: Listed, endpoint: Pick<Endpoint, 'custom'>, policy: Pick<Settings, 'workers' | 'vendors'>): Provider[] {
+  return listed.filter(p => p.reason === null
+    && !(p.icon === 'codex' && endpoint.custom)
+    && policy.vendors[p.icon] !== false
+    && keptWhos.some(who => vendorOf(who) === p.icon && policy.workers[who]?.enabled)).map(p => p.icon);
+}
+export function quotaProvidersFor(chosen: { who: Who }[]): Provider[] {
+  return [...new Set(chosen.filter(c => vendorOf(c.who) === isolationOf(c.who)).map(c => isolationOf(c.who)))];
+}
+export const cursorLoginAbort = (output: string) =>
+  /press [a-z]+ key to log in|click this link to log in|authentication required/i.test(cleanTerminal(output))
+    ? 'Cursor 没登录或登录已过期，请主人在终端运行 cursor-agent login 重新登录' : null;
+async function runQuotaQuery(targets: Provider[], active: Provider[], endpoint: Pick<Endpoint, 'custom'>, options: QuotaOptions): Promise<QuotaSnapshot> {
+  const now = options.now ?? new Date(), at = now.toISOString(), execute = options.execute ?? executeQuery;
   const previous = await readQuotaCache(endpoint);
-  const listed = await listedProviders(options);
-  const providers = await Promise.all(listed.filter(p => p.reason === null && !(p.icon === 'codex' && endpoint.custom)).map(async ({ icon }) => {
+  const queried = new Map<Provider, QuotaEntry>();
+  await Promise.all(targets.map(async icon => {
     try {
       if (icon === 'codex') {
         const directory = options.sessionsDir ?? process.env.XAGENTS_CODEX_SESSIONS;
         if (process.env.XAGENTS_FAKE_WORKER && !directory) throw new Error('测试替身未提供会话记录');
-        return await queryCodexQuota(directory);
+        queried.set(icon, { ...await queryCodexQuota(directory), checkedAt: at });
+        return;
       }
       if (icon === 'grok') {
         const input = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
           { jsonrpc: '2.0', id: 2, method: '_x.ai/billing', params: {} }].map(m => JSON.stringify(m) + '\n').join('');
-        return parseGrokQuota(await execute({ file: 'grok', args: ['agent', '--no-leader', 'stdio'], cwd: paths().cache,
-          env: grokEnvironment(), input, timeoutMs: 20_000, complete: output => Boolean(billingReply(output)) }), at);
+        queried.set(icon, { ...parseGrokQuota(await execute({ file: 'grok', args: ['agent', '--no-leader', 'stdio'], cwd: paths().cache,
+          env: grokEnvironment(), input, timeoutMs: 20_000, complete: output => Boolean(billingReply(output)) }), at), checkedAt: at });
+        return;
+      }
+      if (options.cursorAuth) await options.cursorAuth();
+      else if (!options.execute && (!process.env.XAGENTS_FAKE_WORKER || process.env.XAGENTS_SECURITY)) {
+        await cursorToken(undefined, now.getTime(), 0);
       }
       const root = await mkdtemp(join(paths().cache, 'cursor-usage-')), cwd = join(root, 'work'), state = cursorState(join(root, 'state'));
       try {
         await mkdir(cwd);
         // 配置和项目状态（含信任标记）同派活一样搬进这次的临时目录，查完一起删，不在 ~/.cursor/projects 留目录；登录不受影响。
         // 窗口大小 60×140 与实测能用的参考实现一致；不用 script，原因见 pty-bridge.py 开头。
-        return parseCursorQuota(await execute({ file: 'python3', args: [join(toolRoot, 'src/core/pty-bridge.py'), '60', '140', 'cursor-agent', '--trust', '--mode', 'ask'], cwd,
-          env: { TERM: 'xterm-256color', CURSOR_CONFIG_DIR: state.config, CURSOR_DATA_DIR: state.data }, timeoutMs: 27_500, graceMs: 3000,
-          writes: [{ afterMs: 6000, text: '/usage' }, { afterMs: 7500, text: '\r' }], complete: output => cleanTerminal(output).includes('Esc to close') }), at);
+        queried.set(icon, { ...parseCursorQuota(await execute({ file: 'python3', args: [join(toolRoot, 'src/core/pty-bridge.py'), '60', '140', 'cursor-agent', '--trust', '--mode', 'ask'], cwd,
+          env: { TERM: 'xterm-256color', NO_OPEN_BROWSER: '1', CURSOR_CONFIG_DIR: state.config, CURSOR_DATA_DIR: state.data }, timeoutMs: 27_500, graceMs: 3000,
+          writes: [{ afterMs: 6000, text: '/usage' }, { afterMs: 7500, text: '\r' }], abort: cursorLoginAbort, complete: output => cleanTerminal(output).includes('Esc to close') }), at), checkedAt: at });
       } finally { await rm(root, { recursive: true, force: true }); }
-    } catch (e) { return keepPrevious(icon, (e as Error).message, previous); }
+    } catch (e) { queried.set(icon, { ...keepPrevious(icon, (e as Error).message, previous), checkedAt: at }); }
   }));
+  const providers: QuotaEntry[] = [];
+  for (const icon of isolations) {
+    if (!active.includes(icon)) continue;
+    const fresh = queried.get(icon);
+    if (fresh) { providers.push(fresh); continue; }
+    const old = previous?.providers.find(p => p.icon === icon);
+    if (old) providers.push({ ...old, checkedAt: old.checkedAt ?? previous!.queriedAt });
+  }
   const snapshot = { queriedAt: at, providers };
   await writeJson(join(paths().cache, 'quota.json'), snapshot);
   return snapshot;
+}
+export async function queryQuota(options: QuotaOptions = {}): Promise<QuotaSnapshot> {
+  await mkdir(paths().cache, { recursive: true });
+  return withLock(paths().cache, async () => {
+    const endpoint = options.endpoint ?? await codexEndpoint();
+    const [listed, policy] = await Promise.all([listedProviders(options), readSettings()]);
+    const active = activeQuotaProviders(listed, endpoint, policy);
+    const targets = options.providers ? active.filter(icon => options.providers!.includes(icon)) : active;
+    return runQuotaQuery(targets, active, endpoint, options);
+  }, 35_000);
 }
 export async function readQuotaCache(endpoint?: Pick<Endpoint, 'custom'>): Promise<QuotaSnapshot | null> {
   endpoint ??= await codexEndpoint();
   try {
     const snapshot = await readJson<QuotaSnapshot>(join(paths().cache, 'quota.json'));
     if (!iso(snapshot?.queriedAt) || !Array.isArray(snapshot.providers)) return null;
-    if (snapshot.providers.some(p => !p || !isolations.includes(p.icon) || !Array.isArray(p.bars))
+    if (snapshot.providers.some(p => !p || !isolations.includes(p.icon) || !Array.isArray(p.bars) || (p.checkedAt !== undefined && !iso(p.checkedAt)))
       || new Set(snapshot.providers.map(p => p.icon)).size !== snapshot.providers.length) return null;
     // 接口切换后，旧缓存也不能带出 Codex 的数字；只读看板不写登记处。
     if (endpoint.custom) snapshot.providers = snapshot.providers.filter(p => p.icon !== 'codex');
@@ -236,14 +277,48 @@ export async function readQuotaCache(endpoint?: Pick<Endpoint, 'custom'>): Promi
     return snapshot;
   } catch { return null; } // 缓存损坏或不可读不能挡住收尾和看板。
 }
+function providerFresh(cached: QuotaSnapshot | null, icon: Provider, nowMs: number): boolean {
+  const entry = cached?.providers.find(p => p.icon === icon);
+  if (!entry) return false;
+  const age = nowMs - Date.parse(entry.checkedAt ?? cached!.queriedAt);
+  return age >= 0 && age <= 600_000;
+}
 export async function ensureQuota(options: QuotaOptions = {}) {
   const endpoint = options.endpoint ?? await codexEndpoint();
-  const cached = await readQuotaCache(endpoint), now = options.now ?? new Date();
-  const listed = await listedProviders(options);
-  const icons = listed.filter(p => p.reason === null && !(p.icon === 'codex' && endpoint.custom)).map(p => p.icon);
-  if (cached) cached.providers = cached.providers.filter(p => icons.includes(p.icon));
-  const age = cached ? now.getTime() - Date.parse(cached.queriedAt) : Infinity;
-  return cached && age >= 0 && age <= 600_000 && icons.every(icon => cached.providers.some(p => p.icon === icon)) ? cached : queryQuota({ ...options, endpoint });
+  const now = options.now ?? new Date();
+  const [listed, policy] = await Promise.all([listedProviders(options), readSettings()]);
+  const active = activeQuotaProviders(listed, endpoint, policy);
+  const targets = options.providers ? active.filter(icon => options.providers!.includes(icon)) : active;
+  const readFiltered = async () => {
+    const cached = await readQuotaCache(endpoint);
+    if (cached) cached.providers = cached.providers.filter(p => active.includes(p.icon));
+    return cached;
+  };
+  const cached = await readFiltered();
+  if (!targets.length) return cached ?? { queriedAt: now.toISOString(), providers: [] };
+  if (targets.every(icon => providerFresh(cached, icon, now.getTime()))) return cached!;
+  await mkdir(paths().cache, { recursive: true });
+  return withLock(paths().cache, async () => {
+    const checkNow = options.now ?? new Date();
+    const latest = await readFiltered();
+    const stale = targets.filter(icon => !providerFresh(latest, icon, checkNow.getTime()));
+    if (!stale.length) return latest!;
+    return runQuotaQuery(stale, active, endpoint, { ...options, now: checkNow });
+  }, 35_000);
+}
+export async function quotaNeedsRefresh(maxAgeMs: number, options: ListedOptions & { endpoint?: Pick<Endpoint, 'custom'>; now?: Date } = {}): Promise<boolean> {
+  const endpoint = options.endpoint ?? await codexEndpoint();
+  const [listed, policy, cached] = await Promise.all([listedProviders(options), readSettings(), readQuotaCache(endpoint)]);
+  const active = activeQuotaProviders(listed, endpoint, policy);
+  if (!active.length) return false;
+  if (!cached) return true;
+  const nowMs = (options.now ?? new Date()).getTime();
+  return active.some(icon => {
+    const entry = cached.providers.find(p => p.icon === icon);
+    if (!entry) return true;
+    const age = nowMs - Date.parse(entry.checkedAt ?? cached.queriedAt);
+    return !(age >= 0 && age <= maxAgeMs);
+  });
 }
 // DeepSeek 借 Codex 跑但按用量扣自己的余额，不占 Codex 的周额度；简单版不查余额（钱用完时 DeepSeek 自己会报错）。
 export function quotaPool(who: Who) {
@@ -281,6 +356,9 @@ export function quotaDelta(job: { who: Who } & QuotaSnapshots): string | null {
   return diff === null ? null : `${after!.label} +${diff.toFixed(1)}%`;
 }
 export function boardQuota(snapshot: QuotaSnapshot | null) {
-  return (snapshot?.providers ?? (['codex', 'grok', 'cursor'] as const).map(icon => unavailable(icon, '尚未查询')))
-    .map(({ name, icon, plan, bars, at, error }) => ({ name, icon, plan, at, ...(snapshot && error ? { failed: true as const } : {}), bars: bars.map(({ label, used, approx, reset }) => ({ label, used, ...(approx ? { approx } : {}), reset })) }));
+  return isolations.map(icon => {
+    const found = snapshot?.providers.find(p => p.icon === icon);
+    const { name, plan, bars, at, error } = found ?? unavailable(icon, '尚未查询');
+    return { name, icon, plan, at, ...(found && error ? { failed: true as const } : {}), bars: bars.map(({ label, used, approx, reset }) => ({ label, used, ...(approx ? { approx } : {}), reset })) };
+  });
 }

@@ -44,12 +44,15 @@ test('modelNote：强度不全且有快速版时用间隔点及两侧空格连�
   expect(modelNote({ efforts: ['high', 'xhigh'], fast: true })).toBe('只有高档、超高档 · 有快速版');
 });
 
-test('选手与模型：每家组头有“管理模型”，有新发现的带“新 N”，说明里提一句；保留着但已下线的那一行标“已下线”', async () => {
+test('选手与模型：每家组底有“管理模型”，有新发现的带“新 N”，说明里提一句；保留着但已下线的那一行标“已下线”', async () => {
   await open();
   expect(screen.getByText(/发现了 1 个新模型/)).toBeTruthy();
   const manage = within(group('Codex')).getByRole('button', { name: /管理模型/ });
   expect(manage.textContent).toContain('新 1');
-  expect(within(group('DeepSeek')).getByRole('button', { name: /管理模型/ }).textContent).toBe('管理模型');
+  const deepseekManage = within(group('DeepSeek')).getByRole('button', { name: /管理模型/ }).textContent ?? '';
+  expect(deepseekManage).toContain('已保留 2 个模型');
+  expect(deepseekManage).toContain('管理模型');
+  expect(deepseekManage).not.toContain('新');
   expect(within(document.querySelector<HTMLElement>('[data-who="codex-luna"]')!).getByText('已下线')).toBeTruthy();
 });
 test('管理模型：分“已保留”“未保留”两段列出模型（说明、“新”“已下线”，右边只写例外），勾选保留哪些，保存交给 modelsKeep；没改不能保存', async () => {
@@ -90,6 +93,7 @@ test('管理模型：刷新走 modelsRefresh，失败说明原因；没问到时
   expect(within(dialog).getByText(/这次没问到（Codex 没登录）/)).toBeTruthy();
   await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '刷新' })); });
   expect(modelsRefresh).toHaveBeenCalledTimes(1);
+  expect(modelsRefresh).toHaveBeenCalledWith('codex');
   await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '刷新' })); });
   expect(within(dialog).getByRole('alert').textContent).toBe('没能刷新：刚检查过，一分钟后再试');
   fireEvent.click(within(dialog).getAllByRole('checkbox')[0]);
@@ -166,4 +170,14 @@ test('选手与模型：没列出来的厂家在表下面用一行小字写原�
   fireEvent.click(await screen.findByRole('tab', { name: '选手与模型' }));
   expect(await screen.findByText('这台电脑上没找到 Codex。')).toBeTruthy();
   expect(screen.queryByText(/关掉的不会被派活/)).toBeNull();
+});
+
+test('管理模型：通道自身从未检查过时显示“还没检查过”，不回退显示别的通道刷新时间', async () => {
+  const v = modelsView();
+  v.models.at = '2026-10-10T02:00:00.000Z';
+  v.models.channels.push({ channel: 'grok', name: 'Grok', icon: 'grok', discoverable: true, listed: true, at: null, error: null, models: [] });
+  await open(v);
+  fireEvent.click(within(group('Grok')).getByRole('button', { name: /管理模型/ }));
+  const dialog = await screen.findByRole('dialog', { name: '管理模型：Grok' });
+  expect(within(dialog).getByText('还没检查过')).toBeTruthy();
 });

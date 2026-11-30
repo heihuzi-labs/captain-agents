@@ -17,7 +17,8 @@ test('srt 启动脚本：按指定库路径加载、参数逐字交给子进程�
       wrapWithSandbox(command, shell, config) {
         if ('network' in config) throw new Error('仍有网络限制');
         if (!config.filesystem.denyRead.includes('dummy-secret')) throw new Error('文件规则丢失');
-        return command;
+        // 学真 srt 的样子带上 sandbox-exec 和那句 (allow network*)，让启动脚本能补规则；前面用 : 空跑，不真的进隔离。
+        return ": /usr/bin/sandbox-exec -p '\\n(allow network*)\\n'; " + command;
       },
       cleanupAfterCommand() { writeFileSync(process.env.XA_TEST_CLEANUP, 'done'); }
     };

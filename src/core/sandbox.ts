@@ -54,14 +54,21 @@ const HOME_DENY = [...SHELL_FILES, ...CREDENTIAL_FILES];
 export type Isolated = Pick<Project, 'denyReadExtra'> & { denyReadHome?: string[] };
 // :workspace 自带 /tmp 和 $TMPDIR 可写：两者都改成只读，只有任务的 tmp 写明可写（启动方另把 TMPDIR 指向它）。
 // 实测不设 TMPDIR 时 :tmpdir 就是系统给本用户的临时目录，所以不能只靠环境变量把它指走。
-// 2026-10-09 主人决定网络完全不限：只加 enabled，不启用 network_proxy（实测报告 3.1）。
-// Windows 上权限表里什么都不加，就是 Codex 自带的那一档（docs/design-windows.md 第 12、14 节）。
+// 联网总开关开着时（2026-10-09 主人定网络不限，含本机端口）：macOS 上走 Codex 自带的联网代理，域名全放（"*"），本机端口放开（allow_local_binding），
+// 启动参数另加 --enable network_proxy（codexNetworkArgs）。不能只写 enabled=true：那样 Codex 直接放行所有外连，
+// 选手能连 /private/tmp/com.apple.launchd.*/Listeners 这类本机钥匙代理，借主人的钥匙登录服务器；权限表里没有能单独禁某个 unix 连接的设置，
+// 禁读那个目录也挡不住连接。走代理时 unix 连接一律不放。依据 docs/research/ssh-agent-2026-10-18.md。
+// Windows 上权限表里什么都不加，就是 Codex 自带的那一档（docs/design-windows.md 第 12、14 节），联网时仍只加 enabled。
 // Codex 免安装的那种隔离做不了按名单禁读，带了名单它不肯跑；只读的活再另外放开任务临时目录，它也不肯跑
 // （“cannot enforce split writable root sets”，主人电脑上和流水线上都实测到）。所以一条都不加。
+export const CODEX_OPEN_NETWORK = ',network={enabled=true,domains={"*"="allow"},allow_local_binding=true}';
+export const CODEX_OPEN_NETWORK_WINDOWS = ',network={enabled=true}';
+export const codexNetworkArgs = (network: boolean, windows = isWindows) => network === true && !windows ? ['--enable', 'network_proxy'] : [];
 export function codexPermissions(job: Pick<Job, 'mode' | 'repo' | 'worktree' | 'id'>, project: Isolated, tmp = jobTmpDir(job), network = false, windows = isWindows) {
   tomlString(job.repo); tomlString(job.worktree); tomlString(tmp); checkRoot(tmp, '临时目录');
   const rules = new Map<string, 'read' | 'write' | 'deny'>();
-  const base = job.mode === 'read-only' ? ':read-only' : ':workspace', tail = network === true ? ',network={enabled=true}' : '';
+  const base = job.mode === 'read-only' ? ':read-only' : ':workspace';
+  const tail = network !== true ? '' : windows ? CODEX_OPEN_NETWORK_WINDOWS : CODEX_OPEN_NETWORK;
   if (windows) return `permissions.xa={extends="${base}",filesystem={}${tail}}`;
   for (const path of ['.ssh', '.codex', '.grok', '.cursor', '.aws', '.claude', '.config/gh', '.npmrc', ...HOME_DENY, ...(project.denyReadHome ?? [])]) { tomlString(path); relativePath(path); rules.set(join(homedir(), path), 'deny'); }
   rules.set(join(homedir(), '.codex/tmp'), 'read');

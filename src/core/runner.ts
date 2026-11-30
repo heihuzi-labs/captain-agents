@@ -88,7 +88,8 @@ export async function runWorker(id: string) {
     });
     if (claimed.state !== 'running' || claimed.pid !== process.pid) return;
     job = claimed;
-    checkChoice((await readSettings()).workers, selection(`${job.who}:${job.effort}${job.fast ? ':fast' : ''}`));
+    const currentSettings = await readSettings();
+    checkChoice(currentSettings.workers, selection(`${job.who}:${job.effort}${job.fast ? ':fast' : ''}`), currentSettings.vendors);
     await reconcileSafely();
     if (!job.command) throw new Error('没有保存选手命令，请重新派发。');
     // 第 2 轮起：command 已由共用准备函数按本轮平台重建，这里只做既有的续接变形。

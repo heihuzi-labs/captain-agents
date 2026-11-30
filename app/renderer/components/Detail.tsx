@@ -62,16 +62,23 @@ export function RealCheck({ check }: { check: NonNullable<ViewJob['realCheck']> 
     {result && state.label !== '不需要' && result.shotCount > 0 && <p className="faint">附 {result.shotCount} 张截图</p>}
   </Section>;
 }
+// 别的电脑上的活只读（docs/ui-spec.md 第 14 节“别的电脑上的活”）：说一句在哪台；连不上时写明下面是什么时候看到的。纯文字。
+export function RemoteNote({ remote }: { remote: NonNullable<ViewJob['remote']> }) {
+  return <Section title="在哪台">
+    <p>这件活在 {remote.machine} 上做，这里只能看。{remote.offline && `现在连不上，下面是 ${fmtTime(remote.seen, true)} 看到的样子。`}</p>
+  </Section>;
+}
 function JobBody({ job: j, workers }: { job: ViewJob; workers: Workers }) {
-  const live = isOpen(j) || j.state === 'lost', result = resultText(j), actions = useActions();
+  const live = isOpen(j) || j.state === 'lost', result = resultText(j), actions = useActions(), remote = j.remote;
   return <>
     <div className="jhead"><WorkerRow job={j} workers={workers} size="lg" detail="setting" elapsed={(isOpen(j) || j.seconds != null) ? <Elapsed job={j} /> : undefined} end={<><span>{STATE[j.state]}</span>{(j.check || j.checkSkipped) && <CheckChip job={j} />}</>} /></div>
     <Section title="要做什么"><p>{j.summary || '负责人还没留下说明'}</p></Section>
+    {remote && <RemoteNote remote={remote} />}
     {j.network && <NetworkNote />}
     {(live || j.timing) && <Section title="进展"><TimingNote job={j} />{live && <ActivityList activity={j.activity} sleeps={j.sleeps} />}</Section>}
     {result && <Section title="结果"><p>{result}</p></Section>}
     {j.realCheck && <RealCheck check={j.realCheck} />}
-    {awaitingLead(j) && <div className="faint card-note">{HAND}</div>}
+    {!remote && <>{awaitingLead(j) && <div className="faint card-note">{HAND}</div>}
     <div className="actions">
       {isOpen(j) ? <Button variant="danger" disabled={actions.busy} onClick={() => actions.choose('stop', [j])}>停下</Button> : available(j) && j.state !== 'stopped' && <>
         {(j.state === 'lost' || j.state === 'failed') && <Button variant="primary" disabled={actions.busy} onClick={() => actions.choose('redo', [j])}>重做</Button>}
@@ -79,17 +86,19 @@ function JobBody({ job: j, workers }: { job: ViewJob; workers: Workers }) {
         <Button variant="danger" disabled={actions.busy} onClick={() => actions.choose('drop', [j])}>不要了</Button>
       </>}
     </div>{actions.feedback}
-    <Comments job={j} />
+    <Comments job={j} /></>}
   </>;
 }
 function BatchBody({ entry, workers, open, summary }: { entry: Entry; workers: Workers; open: Open; summary?: string }) {
-  const actions = useActions(), remaining = entry.members.filter(j => !isOpen(j) && available(j));
+  // 别的电脑上的一批同样只读：没有“用这份”“都不要”。
+  const actions = useActions(), remote = entry.members[0]?.remote, remaining = remote ? [] : entry.members.filter(j => !isOpen(j) && available(j));
   return <>
     <Section title="要做什么"><p>{summary || '负责人还没留下说明'}</p></Section>
-    {entry.members.some(awaitingLead) && <div className="faint card-note">{HAND}</div>}
+    {remote && <RemoteNote remote={remote} />}
+    {!remote && entry.members.some(awaitingLead) && <div className="faint card-note">{HAND}</div>}
     <div className="panel cmp">{entry.members.map(j => <div className="cmp-row" key={j.id}>
       <button className="batch-member plain" onClick={() => open({ kind: 'job', id: j.id })}><WorkerRow job={j} workers={workers} detail="full" end={(j.check || j.checkSkipped) && <CheckChip job={j} />} /></button>
-      {j.state === 'done' && available(j) && <Button variant="primary" size="sm" disabled={actions.busy} onClick={() => actions.choose('adopt', [j])}>用这份</Button>}
+      {!remote && j.state === 'done' && available(j) && <Button variant="primary" size="sm" disabled={actions.busy} onClick={() => actions.choose('adopt', [j])}>用这份</Button>}
     </div>)}</div>
     {remaining.length > 0 && <div className="actions"><Button variant="danger" disabled={actions.busy} onClick={() => actions.choose('drop', remaining, true)}>都不要</Button></div>}
     {actions.feedback}

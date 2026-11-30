@@ -9,7 +9,7 @@ test('桥只开放白名单，不泄露 IPC 事件；取消订阅移除原监听
   expect(mock.expose.mock.calls[0][0]).toBe('xa');
   const bridge = mock.expose.mock.calls[0][1] as XaBridge;
   expect(Object.isFrozen(bridge)).toBe(true);
-  expect(Object.keys(bridge).sort()).toEqual(['appInfo', 'chatCreate', 'chatRename', 'chatSay', 'chatStop', 'cliInstall', 'cliStatus', 'comment', 'connect', 'connectStatus', 'copyIntro', 'decide', 'disconnect', 'getSettings', 'getView', 'modelsAdd', 'modelsKeep', 'modelsRefresh', 'onOpen', 'onUpdate', 'onView', 'openPlace', 'places', 'redo', 'refreshQuota', 'setAutoUpdateCheck', 'setNetworkAllowed', 'setSettings', 'stop', 'teamSay', 'teamStop', 'updateCheck', 'updateDownload', 'updateRestart']);
+  expect(Object.keys(bridge).sort()).toEqual(['appInfo', 'chatCreate', 'chatRename', 'chatSay', 'chatStop', 'cliInstall', 'cliStatus', 'comment', 'connect', 'connectStatus', 'copyIntro', 'decide', 'disconnect', 'getSettings', 'getView', 'machinesAccept', 'machinesAdd', 'machinesCheck', 'machinesCopy', 'machinesList', 'machinesPairingText', 'machinesRemove', 'machinesRevoke', 'modelsAdd', 'modelsKeep', 'modelsRefresh', 'onOpen', 'onUpdate', 'onView', 'openPlace', 'places', 'redo', 'refreshQuota', 'setAutoUpdateCheck', 'setMachinesAllowed', 'setNetworkAllowed', 'setSettings', 'stop', 'teamSay', 'teamStop', 'updateCheck', 'updateDownload', 'updateRestart']);
   await bridge.decide('x', 'drop'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.decide, 'x', 'drop');
   await bridge.redo('x'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.redo, 'x');
   await bridge.stop('x'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.stop, 'x');
@@ -28,6 +28,12 @@ test('桥只开放白名单，不泄露 IPC 事件；取消订阅移除原监听
   await bridge.refreshQuota(); expect(mock.invoke).toHaveBeenLastCalledWith(channels.quotaRefresh);
   await bridge.setSettings({ notifications: false }); expect(mock.invoke).toHaveBeenLastCalledWith(channels.settingsSet, { notifications: false });
   await bridge.setNetworkAllowed(false); expect(mock.invoke).toHaveBeenLastCalledWith(channels.networkAllowed, false);
+  await bridge.setMachinesAllowed(true); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesAllowed, true);
+  await bridge.machinesList(); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesList);
+  await bridge.machinesCopy('pairing'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesCopy, 'pairing');
+  await bridge.machinesAdd('mini', 'me@mini.local'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesAdd, 'mini', 'me@mini.local');
+  await bridge.machinesAccept('xagents-pair 1 mac ssh-ed25519 AAAA'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesAccept, 'xagents-pair 1 mac ssh-ed25519 AAAA');
+  await bridge.machinesRevoke('mac'); expect(mock.invoke).toHaveBeenLastCalledWith(channels.machinesRevoke, 'mac');
   await bridge.cliStatus(); expect(mock.invoke).toHaveBeenLastCalledWith(channels.cliStatus);
   await bridge.cliInstall(true); expect(mock.invoke).toHaveBeenLastCalledWith(channels.cliInstall, true);
   await bridge.places(); expect(mock.invoke).toHaveBeenLastCalledWith(channels.places);

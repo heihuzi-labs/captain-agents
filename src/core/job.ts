@@ -69,6 +69,8 @@ export type Job = {
   resume?: { round: number; prompt: string };
   // 已经做完的各轮（叫醒下一轮前抄下来）；当前这一轮仍在 started/ended/usage 等字段里。
   rounds?: RoundRecord[];
+  // 从哪台指挥电脑经远程登录派来的（docs/design-machines.md 第 5 节）；本机自己派的没有。远程入口只碰带自己名字的活。
+  from?: string;
 };
 export type Batch = { id: string; kind: string; title: string; summary: string; started: string; base: string; jobs: string[] };
 export const active = (job: Job) => job.state === 'queued' || job.state === 'running';

@@ -8,10 +8,10 @@ afterEach(() => { cleanup(); localStorage.clear(); });
 
 type Workers = Values['workers'];
 // 假的设置存取：先记下每次保存，按约定“选手逐个整体替换”合并；hold 时保存一直挂着，由测试放行；reject 时保存被核心拒绝。
-function setup({ view = fixtureView(), workers, reject, hold }: { view?: ReturnType<typeof fixtureView>; workers?: Workers; reject?: string; hold?: boolean } = {}) {
-  let current: Values = { keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: structuredClone(workers ?? view.settings.workers), networkAllowed: false };
+function setup({ view = fixtureView(), workers, vendors, reject, hold }: { view?: ReturnType<typeof fixtureView>; workers?: Workers; vendors?: Values['vendors']; reject?: string; hold?: boolean } = {}) {
+  let current: Values = { keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: structuredClone(workers ?? view.settings.workers), vendors: structuredClone(vendors ?? view.settings.vendors), networkAllowed: false, machinesAllowed: false };
   const release: (() => void)[] = [];
-  const apply = (patch: SettingsPatch) => { current = { ...current, ...patch, workers: { ...current.workers, ...patch.workers } }; return structuredClone(current); };
+  const apply = (patch: SettingsPatch) => { current = { ...current, ...patch, workers: { ...current.workers, ...patch.workers }, vendors: { ...current.vendors, ...patch.vendors } }; return structuredClone(current); };
   const setSettings = vi.fn((patch: SettingsPatch) => reject ? Promise.reject(new Error(reject))
     : hold ? new Promise<Values>(resolve => release.push(() => resolve(apply(patch)))) : Promise.resolve(apply(patch)));
   window.xa = fixtureBridge({ getSettings: vi.fn(async () => structuredClone(current)), setSettings });
@@ -37,7 +37,7 @@ test('按厂家分组（Codex、Grok、Cursor、DeepSeek），组内一张对齐
   ];
   setup({ view }); await ready();
   // 分页：通用、选手与模型、看板颜色
-  expect(within(screen.getByRole('tablist', { name: '设置分页' })).getAllByRole('tab').map(t => t.textContent)).toEqual(['通用', '选手与模型', '联网', '看板颜色', '接入 AI']);
+  expect(within(screen.getByRole('tablist', { name: '设置分页' })).getAllByRole('tab').map(t => t.textContent)).toEqual(['通用', '选手与模型', '联网', '多台电脑', '看板颜色', '接入 AI']);
   // 分组：按 roster 首次出现的顺序，Cursor 三个模型在同一组
   const groups = [...document.querySelectorAll<HTMLElement>('.setting-group')].filter(g => g.getAttribute('aria-label')); // 最上面的“派活限制”不是厂家组
   expect(groups.map(g => g.getAttribute('aria-label'))).toEqual(['Codex', 'Grok', 'Cursor', 'DeepSeek']);
@@ -81,7 +81,7 @@ test('按厂家分组（Codex、Grok、Cursor、DeepSeek），组内一张对齐
 test('没有选手名单时不画“选手与模型”这一页（设置其余部分照常）', async () => {
   window.xa = fixtureBridge(); render(<Settings close={() => {}} />);
   await screen.findByLabelText('系统通知');
-  expect(within(screen.getByRole('tablist', { name: '设置分页' })).getAllByRole('tab').map(t => t.textContent)).toEqual(['通用', '联网', '看板颜色', '接入 AI']);
+  expect(within(screen.getByRole('tablist', { name: '设置分页' })).getAllByRole('tab').map(t => t.textContent)).toEqual(['通用', '联网', '多台电脑', '看板颜色', '接入 AI']);
 });
 
 test('关掉、打开、改强度、开关快速版，都发出这位选手的整份设置', async () => {
@@ -190,7 +190,7 @@ test('保存失败：退回原值，并在这一页顶部用一句话写原因�
   expect(on(power('grok'))).toBe(true);                                        // 都退回原值
   expect(on(control('grok', '中档'))).toBe(true); expect(row('grok').dataset.off).toBeUndefined();
   expect(setSettings).toHaveBeenCalledTimes(1);
-  setSettings.mockImplementation(async patch => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: { ...fixtureView().settings.workers, ...patch.workers }, networkAllowed: false }));
+  setSettings.mockImplementation(async patch => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: { ...fixtureView().settings.workers, ...patch.workers }, vendors: { ...fixtureView().settings.vendors, ...patch.vendors }, networkAllowed: false, machinesAllowed: false }));
   fireEvent.click(control('cursor-grok', '快速版'));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   await waitFor(() => expect(on(control('cursor-grok', '快速版'))).toBe(false));
@@ -205,4 +205,66 @@ test('别项保存失败，原因写在最上面（各页都看得到），不�
   expect(screen.getByLabelText('系统通知').getAttribute('aria-checked')).toBe('true');
   fireEvent.click(screen.getByRole('tab', { name: '选手与模型' }));
   expect(screen.getAllByRole('alert')).toHaveLength(1);   // 换到选手页，同一条提示仍在页面最上面
+});
+
+test('AI 总开关：关掉后折叠模型行、隐藏管理模型、显示已关闭；重开还原；最后一位可用 AI 锁定；空保留组不消失；新模型数跳过已关闭 AI', async () => {
+  const view = fixtureView();
+  view.quota = [{ name: 'Cursor', icon: 'cursor', plan: 'Ultra', at: null, bars: [{ label: '其他模型池', used: 90, reset: null }] }];
+  view.models = {
+    at: '2026-11-30T10:00:00.000Z',
+    channels: [
+      { channel: 'codex', name: 'Codex', icon: 'codex', discoverable: true, listed: true, at: null, error: null, models: [] },
+      { channel: 'cursor', name: 'Cursor', icon: 'cursor', discoverable: true, listed: true, at: null, error: null, models: [
+        { model: 'claude-new', who: 'cursor-claude-new', shown: 'Claude New', description: null, efforts: ['high'], fast: false, kept: false, builtin: false, manual: false, fresh: true, gone: false },
+      ] },
+    ],
+  };
+  const { setSettings } = setup({ view }); await ready();
+  expect(screen.getByText(/发现了 1 个新模型/)).toBeTruthy();
+
+  const cursorGroup = screen.getByRole('region', { name: 'Cursor' });
+  const cursorSwitch = within(cursorGroup).getByRole('switch', { name: '启用 Cursor' });
+  expect(cursorSwitch.getAttribute('aria-checked')).toBe('true');
+  const cursorManage = within(cursorGroup).getByRole('button', { name: /管理模型/ });
+  expect(cursorManage.textContent).toContain('已保留 3 个模型');
+
+  // 关掉 Cursor 总开关：发出 vendors.cursor=false，折叠模型行、隐藏管理模型、显示“已关闭”，且新模型提醒不再计入。
+  fireEvent.click(cursorSwitch);
+  await waitFor(() => expect(setSettings).toHaveBeenLastCalledWith({ vendors: { cursor: false } }));
+  expect(cursorSwitch.getAttribute('aria-checked')).toBe('false');
+  expect(cursorGroup.classList.contains('wk-group-off')).toBe(true);
+  expect(within(cursorGroup).getByText('已关闭')).toBeTruthy();
+  expect(within(cursorGroup).queryByRole('button', { name: /管理模型/ })).toBeNull();
+  expect(document.querySelector('[data-who="cursor-opus"]')).toBeNull();
+  expect(screen.queryByText(/发现了 1 个新模型/)).toBeNull();
+
+  // 重新打开总开关：模型行和管理模型按钮恢复。
+  fireEvent.click(cursorSwitch);
+  await waitFor(() => expect(setSettings).toHaveBeenLastCalledWith({ vendors: { cursor: true } }));
+  expect(document.querySelector('[data-who="cursor-opus"]')).not.toBeNull();
+  expect(within(cursorGroup).getByRole('button', { name: /管理模型/ })).toBeTruthy();
+
+  // 关掉其他三家只剩 Codex 时，Codex 总开关被锁定不可关。
+  for (const name of ['Grok', 'Cursor', 'DeepSeek']) {
+    fireEvent.click(within(screen.getByRole('region', { name })).getByRole('switch', { name: `启用 ${name}` }));
+  }
+  const codexSwitch = within(screen.getByRole('region', { name: 'Codex' })).getByRole('switch', { name: '启用 Codex' });
+  expect(codexSwitch.getAttribute('aria-disabled')).toBe('true');
+  expect(codexSwitch.getAttribute('title')).toBe('至少要留一位选手');
+  const callsBefore = setSettings.mock.calls.length;
+  fireEvent.click(codexSwitch);
+  expect(setSettings.mock.calls.length).toBe(callsBefore);
+
+  // 已列出但没有保留任何模型的 AI，组头和“管理模型”依然存在，不会从设置页消失。
+  cleanup();
+  const emptyView = fixtureView();
+  emptyView.roster = emptyView.roster.filter(r => r.vendor !== 'cursor');
+  emptyView.models = {
+    at: null,
+    channels: [{ channel: 'cursor', name: 'Cursor', icon: 'cursor', discoverable: true, listed: true, at: null, error: null, models: [] }],
+  };
+  setup({ view: emptyView }); await ready();
+  const emptyCursor = screen.getByRole('region', { name: 'Cursor' });
+  expect(within(emptyCursor).getByText('没有保留的模型，点“管理模型”选择。')).toBeTruthy();
+  expect(within(emptyCursor).getByRole('button', { name: /管理模型/ })).toBeTruthy();
 });

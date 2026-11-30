@@ -4,10 +4,10 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { samePath } from '../src/core/platform.ts';
 import type { TestContext } from 'node:test';
-import { checkChoice, effectiveWorkers, validateWorkersPatch } from '../src/core/policy.ts';
+import { checkChoice, effectiveVendors, effectiveWorkers, validateVendorsPatch, validateWorkersPatch } from '../src/core/policy.ts';
 import type { WorkerPolicy } from '../src/core/policy.ts';
-import { allowedEfforts, supportsFast, whos, spec } from '../src/core/roster.ts';
-import { readSettings, writeSettings } from '../src/core/settings.ts';
+import { allowedEfforts, supportsFast, vendorOf, whos, spec } from '../src/core/roster.ts';
+import { keepModels, readSettings, writeSettings } from '../src/core/settings.ts';
 import { buildView } from '../src/core/view.ts';
 import { settingsActions, settingsPatch } from '../app/main/actions.ts';
 import { alive } from '../src/core/fsx.ts';
@@ -139,7 +139,7 @@ test('看板提供完整策略和按 roster 排序的能力，workers 命令与�
   await writeSettings({ workers: { codex: { ...normal(), enabled: false }, grok: normal() } });
   const view = await buildView();
   assert.deepEqual(view.settings.workers, (await readSettings()).workers);
-  assert.deepEqual(view.roster, whos.map(who => ({ who, name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })));
+  assert.deepEqual(view.roster, whos.map(who => ({ who, vendor: vendorOf(who), name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })));
   assert.deepEqual(view.roster[0].efforts, ['medium', 'high', 'xhigh']);
   const result = await c.cli(['workers']); assert.equal(result.code, 0, result.stderr);
   const rows = result.stdout.split('\n');
@@ -192,5 +192,66 @@ test('真实 CLI run：配置不可读时停止派活，--force 也不按全开�
     assert.deepEqual(await readdir(join(c.home, 'jobs')), []);
     assert.deepEqual(await readdir(join(c.home, 'batches')), []);
     assert.deepEqual(await readdir(join(c.repo, '.worktrees')).catch(() => []), []);
+  }
+});
+
+test('AI 总开关：默认值、校验、派活拦截、保留模型原设置，且不许关掉最后一位可用 AI', async t => {
+  const c = await registry(t);
+  assert.deepEqual(effectiveVendors(undefined), { codex: true, grok: true, cursor: true, deepseek: true });
+  assert.deepEqual(effectiveVendors({ codex: false, grok: false, cursor: false, deepseek: false }), { codex: true, grok: true, cursor: true, deepseek: true });
+  assert.deepEqual(validateVendorsPatch({ cursor: false }), { cursor: false });
+  for (const bad of [null, [], { bad: false }, { cursor: 'false' }]) assert.throws(() => validateVendorsPatch(bad), /AI|通道|总开关/);
+
+  const policy = effectiveWorkers(undefined);
+  assert.throws(() => checkChoice(policy, { who: 'cursor-opus', effort: 'high' }, { codex: true, grok: true, cursor: false, deepseek: true }), /关掉了 Cursor/);
+
+  await writeSettings({ workers: { 'cursor-opus': { enabled: false, efforts: ['high'], fast: true } } });
+  await writeSettings({ vendors: { cursor: false } });
+  let read = await readSettings();
+  assert.equal(read.vendors.cursor, false);
+  assert.deepEqual(read.workers['cursor-opus'], { enabled: false, efforts: ['high'], fast: true });
+  await writeSettings({ vendors: { cursor: true } });
+  read = await readSettings();
+  assert.equal(read.vendors.cursor, true);
+  assert.deepEqual(read.workers['cursor-opus'], { enabled: false, efforts: ['high'], fast: true });
+
+  await writeSettings({ vendors: { cursor: false, grok: false, deepseek: false } });
+  await assert.rejects(writeSettings({ vendors: { codex: false } }), /至少要有一位选手开着/);
+
+  // 只剩 Codex 这一家开着时，不许把 Codex 的模型全部取消保留。
+  await assert.rejects(keepModels('codex', []), /至少要有一位选手开着/);
+});
+
+test('keepModels 单通道已列出时阻止清空到 0；远程非 Codex 派活在查额度前拒绝', async t => {
+  const c = await context(t, true); assert.equal((await c.add()).code, 0);
+  const oldHome = process.env.XAGENTS_HOME, oldFake = process.env.XAGENTS_FAKE_WORKER, oldCodex = process.env.XAGENTS_CODEX, oldPath = process.env.PATH;
+  process.env.XAGENTS_HOME = c.home;
+  t.after(() => {
+    if (oldHome === undefined) delete process.env.XAGENTS_HOME; else process.env.XAGENTS_HOME = oldHome;
+    if (oldFake === undefined) delete process.env.XAGENTS_FAKE_WORKER; else process.env.XAGENTS_FAKE_WORKER = oldFake;
+    if (oldCodex === undefined) delete process.env.XAGENTS_CODEX; else process.env.XAGENTS_CODEX = oldCodex;
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+  });
+
+  // 远程非 Codex 派活在 ensureQuota 前直接拒绝，不写 cache/quota.json。
+  process.env.XAGENTS_FAKE_WORKER = fixture;
+  const { dispatch } = await import('../src/core/dispatch.ts');
+  await assert.rejects(dispatch(c.task, { project: '测试', summary: '远程非 Codex 拦截', who: ['grok:high'], from: 'mac' }), /第一版只派 Codex/);
+  assert.ok(!(await readdir(join(c.home, 'cache')).catch(() => [])).includes('quota.json'));
+
+  // 单通道环境：只列出本机唯一通道时阻止清空到 0。
+  delete process.env.XAGENTS_FAKE_WORKER;
+  if (process.platform !== 'win32') {
+    const bin = join(c.temp, 'only-grok'); await mkdir(bin);
+    await writeFile(join(bin, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    process.env.XAGENTS_CODEX = join(c.temp, 'missing-codex');
+    process.env.PATH = bin;
+    await assert.rejects(keepModels('grok', []), /至少要有一位选手开着/);
+  } else {
+    const fakeCodex = join(c.temp, 'codex.exe');
+    await writeFile(fakeCodex, '');
+    process.env.XAGENTS_CODEX = fakeCodex;
+    await keepModels('deepseek', []);
+    await assert.rejects(keepModels('codex', []), /至少要有一位选手开着/);
   }
 });

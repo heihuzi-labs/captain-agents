@@ -10,7 +10,8 @@ const CHECK = { true: ['隔离正常', 'done'], false: ['隔离自检没过', 'f
 // 悬停整块看各家详情（厂家、各池百分比、数据时间）和自检原文；圆点上单独写自检原文。
 // Windows 上没有隔离自检（docs/design-windows.md 第 14 节）：不画圆点，提示里也不写自检。
 export function StatusCluster({ quota, selfcheck, onOpen, stop }: { quota: View['quota']; selfcheck: View['selfcheck']; onOpen: () => void; stop?: QuotaStop }) {
-  const [text, tone] = CHECK[String(selfcheck.ok) as keyof typeof CHECK];
+  // 一个选手都没装：没有可测的隔离，不算通过也不算没过，用灰点如实说。
+  const [text, tone] = selfcheck.none ? ['没有可测的隔离', 'queued'] : CHECK[String(selfcheck.ok) as keyof typeof CHECK];
   const tip = [...quota.map(q => `${q.name}${q.plan ? `（${q.plan}）` : ''}\n${quotaTip(q)}`), ...(isWindows ? [] : [`${text}\n${selfcheck.note}`])].join('\n\n');
   return <button type="button" className="status" aria-label={isWindows ? '各家额度，点开看各家表现' : '各家额度和隔离自检，点开看各家表现'} title={tip} onClick={onOpen}>
     {quota.map(q => {

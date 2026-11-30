@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { codexPermissions, jobTmpDir, sandbox } from '../src/core/sandbox.ts';
+import { CODEX_OPEN_NETWORK, CODEX_OPEN_NETWORK_WINDOWS, codexPermissions, jobTmpDir, sandbox } from '../src/core/sandbox.ts';
+import { isWindows } from '../src/core/platform.ts';
 import { command, selection, KEY_VARS, srtPath } from '../src/core/workers.ts';
 import { workerEnv } from '../src/core/env.ts';
 import { whos, isolationOf, vendorOf } from '../src/core/roster.ts';
@@ -15,7 +16,7 @@ import { prompt } from '../src/core/prompt.ts';
 import { dispatch } from '../src/core/dispatch.ts';
 import { ensureHome, jobDir } from '../src/core/paths.ts';
 import { setNetworkAllowed } from '../src/core/settings.ts';
-import { wrapOpenCommand } from '../src/core/srt-open.ts';
+import { LOCAL_SOCKET_RULES, blockLocalSockets, wrapOpenCommand } from '../src/core/srt-open.ts';
 import { context, root, desktopView } from './helpers.ts';
 
 const project = { denyReadExtra: ['private-dir'], denyReadHome: ['custom-secrets'] };
@@ -45,7 +46,8 @@ test('关网的 Codex 权限表和 srt 设置与改动前快照逐字相同；�
       const off = codexPermissions(j, project, '/task/tmp');
       assert.equal(normalize(off), baseline[`${who}/${mode}`]);
       assert.equal(codexPermissions(j, project, '/task/tmp', false), off);
-      assert.equal(codexPermissions(j, project, '/task/tmp', true), off.slice(0, -1) + ',network={enabled=true}}');
+      // 开网走 Codex 自带的联网代理：域名全放、本机端口放开，unix 连接（钥匙代理）不放（docs/research/ssh-agent-2026-10-18.md）。
+      assert.equal(codexPermissions(j, project, '/task/tmp', true), off.slice(0, -1) + ',network={enabled=true,domains={"*"="allow"},allow_local_binding=true}}');
     } else {
       const off = await sandbox(j, project, '/state', '/task/tmp');
       assert.equal(normalize(off), baseline[`${who}/${mode}`]);
@@ -74,11 +76,15 @@ test('所有选手开网时禁用系统 CA 并使用任务 npm 缓存；关网�
     assert.equal(offEnv.npm_config_cache, '/old-cache');
     assert.equal(env.HTTP_PROXY, 'inherited'); assert.equal(env.https_proxy, 'inherited-lower');
     assert.equal(env.SECRET_TOKEN, undefined); assert.equal(env.KEEP_ME, 'yes');
-    assert.ok(!on.args.includes('network_proxy'));
+    assert.ok(!off.args.includes('network_proxy'));
     if (isolationOf(who) === 'codex') {
-      assert.deepEqual(on.args, off.args.map(arg => arg.startsWith('permissions.xa=') ? arg.slice(0, -1) + ',network={enabled=true}}' : arg));
-      assert.doesNotMatch(on.args.find(arg => arg.startsWith('permissions.xa='))!, /domains=/);
+      // macOS：权限表换上联网那一段，启动参数在 --ignore-user-config 后面加 --enable network_proxy；Windows 只加 enabled，不加参数。
+      const tail = isWindows ? CODEX_OPEN_NETWORK_WINDOWS : CODEX_OPEN_NETWORK;
+      const expected = off.args.map(arg => arg.startsWith('permissions.xa=') ? arg.slice(0, -1) + tail + '}' : arg);
+      if (!isWindows) expected.splice(expected.indexOf('--ignore-user-config') + 1, 0, '--enable', 'network_proxy');
+      assert.deepEqual(on.args, expected);
     } else {
+      assert.ok(!on.args.includes('network_proxy'));
       const wrapper = join(jobDir(j.id), 'runtime/src/core/srt-open.ts');
       assert.ok(on.args.includes(wrapper)); assert.ok(!off.args.includes(wrapper));
       assert.deepEqual(on.args.filter(arg => arg !== wrapper), off.args);
@@ -94,7 +100,9 @@ test('srt 库实际生成不限网络的 macOS 规则，文件隔离仍在；不
     const settings = await sandbox(j, project, join(c.temp, 'state'), join(c.temp, 'tmp'), true);
     const wrapped = await wrapOpenCommand(srt, settings, ['echo', "带空格 ' $(false) `false`\n下一行"]);
     assert.match(wrapped.command, /sandbox-exec/);
-    assert.match(wrapped.command, /\(allow network\*\)/);
+    // 紧跟在 (allow network*) 后面补上：unix 连接一律不放，只留系统查域名的那一个（钥匙代理因此连不上）。
+    assert.ok(wrapped.command.includes('\n(allow network*)\n' + LOCAL_SOCKET_RULES));
+    assert.equal(wrapped.command.split('(allow network*)').length, 2);
     assert.doesNotMatch(wrapped.command, /HTTP_PROXY=|HTTPS_PROXY=|ALL_PROXY=|CLOUDSDK_PROXY_PASSWORD=/);
     assert.match(wrapped.command, /\(deny file-read\*/);
     assert.match(wrapped.command, /Keychains/);
@@ -103,6 +111,13 @@ test('srt 库实际生成不限网络的 macOS 规则，文件隔离仍在；不
     assert.doesNotMatch(wrapped.command, /\(allow file-write\*\)/);
     wrapped.cleanup();
   }
+});
+
+test('srt 生成的规则不是预期的样子时不启动：找不到、不止一处“全部放行”或不是 sandbox-exec 都报错', () => {
+  const good = "env A=1 /usr/bin/sandbox-exec -p '(version 1)\n; Network\n(allow network*)\n\n; File read' /bin/bash -c 'x'";
+  assert.ok(blockLocalSockets(good).includes('(allow network*)\n' + LOCAL_SOCKET_RULES + '\n; File read'));
+  for (const bad of [good.replace('(allow network*)', '(allow network-outbound)'), good + " '\n(allow network*)\n'", good.replace('/usr/bin/sandbox-exec', '/bin/sh')])
+    assert.throws(() => blockLocalSockets(bad), /不是预期的样子/);
 });
 
 test('题目仅在开网时多要求的那一句', async t => {

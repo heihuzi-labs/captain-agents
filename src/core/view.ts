@@ -8,7 +8,7 @@ import { paths, safeName } from './paths.ts';
 import { interruption, listJobs } from './job.ts';
 import type { Job, Batch } from './job.ts';
 import { alive, readOptional, hasCode } from './fsx.ts';
-import { workerDisplay as workers, keptWhos, spec, allowedEfforts, supportsFast, isWho } from './roster.ts';
+import { workerDisplay as workers, keptWhos, spec, allowedEfforts, supportsFast, isWho, channelTemplates, vendorOf } from './roster.ts';
 import { pendingOwnerSays, readChannel, readTeam, teamsDir } from './team.ts';
 import type { ChannelMessage, Team } from './team.ts';
 import { checkFor, verifyState } from './verify.ts';
@@ -22,6 +22,7 @@ import { slimCandidates } from './slim.ts';
 import { dashboard, ranges } from './dashboard.ts';
 import { listChats, readMessages, pendingForLead } from './chat.ts';
 import { teamTasks } from './team-tasks.ts';
+import { readRemoteBoard } from './machines.ts';
 import type { View, ViewJob, ViewTeam, ViewChat } from './view-types.ts';
 
 // 只读取登记处；不修正任务、不查远程额度、不触发自检。
@@ -43,7 +44,13 @@ export async function buildView(options: ListedOptions = {}): Promise<View> {
     const chat = chatOf.get(job.id), row = publicJob(job, chat ? null : typicalFor(typical, job));
     return chat ? { ...row, title: chat.title, summary: `处理「${chat.title}」群里的安排` } : row;
   });
-  const batches: Batch[] = [];
+  // 从这台派到别的电脑的活（docs/ui-spec.md 第 14 节“别的电脑上的活”）：只读后台存下的上次问到的样子，不在这里连别的电脑。
+  // 只进看板和历史，不进表现页的统计（第一版只统计这台的活）；项目按这台的项目名归。
+  const remote = await readRemoteBoard();
+  const remoteRows = remote.flatMap(m => m.jobs.map(job => ({ ...publicJob({ ...job, project: job.sourceProject ?? job.project }, typicalFor(typical, job)),
+    remote: { machine: m.machine, seen: m.seen, offline: m.offline } })));
+  rows.push(...remoteRows);
+  const batches: Batch[] = remoteBatches(remoteRows);
   const names = await readdir(p.batches).catch(error => { if (hasCode(error, 'ENOENT')) return []; throw error; });
   for (const name of names.filter(n => n.endsWith('.json'))) {
     const raw = await readOptional(join(p.batches, name));
@@ -57,29 +64,43 @@ export async function buildView(options: ListedOptions = {}): Promise<View> {
     }
   }
   batches.sort((a, b) => b.started.localeCompare(a.started));
-  const { columns, keepAwake, notifications, storage, limits, archivedProjects, workers: policy } = settings;
+  const { columns, keepAwake, notifications, storage, limits, archivedProjects, workers: policy, vendors } = settings;
   const listed = await listedProviders(options), endpoint = await codexEndpoint();
   const quota = await readQuotaCache(endpoint);
+  models.channels = models.channels.map(c => ({
+    ...c,
+    listed: listed.some(l => l.icon === channelTemplates[c.channel].isolation && l.reason === null),
+  }));
   const registered = (await readdir(p.projects).catch(error => { if (hasCode(error, 'ENOENT')) return []; throw error; })).filter(n => n.endsWith('.json')).map(n => n.slice(0, -5));
   const labels = new Map<string, string>();
   for (const name of registered) {
     try { const raw = await readOptional(join(p.projects, `${name}.json`)); const label = raw.trim() ? (JSON.parse(raw) as { label?: unknown }).label : undefined; if (typeof label === 'string' && label.trim()) labels.set(name, label.trim()); }
     catch { /* 坏的登记文件：显示名退回项目名 */ }
   }
-  const projectNames = [...new Set([...registered, ...jobs.map(job => job.project).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const projectNames = [...new Set([...registered, ...rows.map(job => job.project).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   const archived = new Set(archivedProjects);
   const slimmed = jobs.filter(job => job.slimmed);
-  return { settings: { keepAwake, notifications, storage, limits, workers: policy },
+  return { settings: { keepAwake, notifications, storage, limits, workers: policy, vendors },
     dashboard: ranges.flatMap(range => ['', ...projectNames].map(project => dashboard(jobs, range, project))),
     storage: { slimmedJobs: slimmed.length, freedBytes: slimmed.reduce((sum, job) => sum + job.slimmed!.bytes, 0), due: slimCandidates(jobs, storage.days).length },
-    updated: new Date().toISOString(), selfcheck: await readSelfcheck(),
+    updated: new Date().toISOString(), selfcheck: await readSelfcheck().then(({ ok, at, note, none }) => ({ ok, at, note, ...(none ? { none } : {}) })),
     unlisted: unlistedProviders(listed),
-    roster: keptWhos.filter(who => listedWho(listed, who)).map(who => ({ who, name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })),
-    stats: stats(jobs), profiles: profiles(jobs), quota: boardQuota(quota).filter(p => listed.some(l => l.icon === p.icon && l.reason === null) && !(p.icon === 'codex' && endpoint.custom)), quotaAt: quota?.queriedAt ?? null, workers: { ...workers }, projects: projectNames.map(name => ({ name, label: labels.get(name) ?? name, archived: archived.has(name) })), jobs: rows, batches,
+    roster: keptWhos.filter(who => listedWho(listed, who)).map(who => ({ who, vendor: vendorOf(who), name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })),
+    stats: stats(jobs), profiles: profiles(jobs), quota: boardQuota(quota).filter(p => listed.some(l => l.icon === p.icon && l.reason === null) && !(p.icon === 'codex' && endpoint.custom) && vendors[p.icon] !== false), quotaAt: quota?.queriedAt ?? null, workers: { ...workers }, projects: projectNames.map(name => ({ name, label: labels.get(name) ?? name, archived: archived.has(name) })), jobs: rows, batches,
     teams: await viewTeams(),
     chats,
     models,
     ...(columns ? { theme: { columns } } : {}) };
+}
+
+// 别的电脑上一批派了几家的，照本机批次的样子拼出来（那台的批次文件不送过来），好在看板上成组。
+function remoteBatches(rows: ViewJob[]): Batch[] {
+  const groups = new Map<string, ViewJob[]>();
+  for (const row of rows) groups.set(row.batch, [...groups.get(row.batch) ?? [], row]);
+  return [...groups].filter(([, members]) => members.length > 1).map(([id, members]) => {
+    const first = members.reduce((a, b) => a.started <= b.started ? a : b);
+    return { id, kind: first.kind, title: first.title, summary: first.summary, started: first.started, base: first.base, jobs: members.map(m => m.id) };
+  });
 }
 
 function publicJob(job: Job, typical: number | null): ViewJob {

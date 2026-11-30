@@ -43,7 +43,7 @@ function Row({ m, channel, on, toggle }: { m: Model; channel: Channel['channel']
 // 管理模型（docs/ui-spec.md 第 10 节、docs/design-models.md）：一家发现了哪些模型、保留哪些。
 // 窄弹窗。顶上一行概况和“刷新”，模型多时一个搜索框；清单分“已保留”“未保留”两段（按打开时的状态分，勾选时行不乱跳），
 // 模型多时清单定高、自己滚动（搜索时弹窗不忽大忽小）；底栏“取消 / 保存”，没改动时“保存”点不了。
-export function ModelPicker({ channel, updated, close }: { channel: Channel; updated: string | null; close: () => void }) {
+export function ModelPicker({ channel, close }: { channel: Channel; close: () => void }) {
   const initial = useMemo(() => new Set(channel.models.filter(m => m.kept).map(m => m.model)), [channel.channel]);
   const [kept, setKept] = useState(() => new Set(initial)), [query, setQuery] = useState('');
   const [busy, setBusy] = useState<'' | 'refresh' | 'save' | 'add'>(''), [error, setError] = useState('');
@@ -65,7 +65,7 @@ export function ModelPicker({ channel, updated, close }: { channel: Channel; upd
   const run = async (what: 'refresh' | 'save') => {
     setBusy(what); setError('');
     try {
-      if (what === 'refresh') await window.xa.modelsRefresh();
+      if (what === 'refresh') await window.xa.modelsRefresh(channel.channel as 'codex' | 'grok' | 'cursor');
       else { await window.xa.modelsKeep(channel.channel, channel.models.filter(m => kept.has(m.model)).map(m => m.model), ...(dropManual.length ? [dropManual] : [])); close(); }
     } catch (e) { setError((what === 'refresh' ? '没能刷新：' : '没能保存：') + errorReason(e)); }
     finally { setBusy(''); }
@@ -78,7 +78,7 @@ export function ModelPicker({ channel, updated, close }: { channel: Channel; upd
   // 没保留的：新冒出来的排在前面。
   const rest = all.filter(m => !first(m) && match(m)).sort((a, b) => Number(b.fresh) - Number(a.fresh));
   const long = channel.models.length > SEARCH_FROM;
-  const when = channel.at ?? updated;
+  const when = channel.at;
   return <Modal label={`管理模型：${channel.name}`} title={<span className="mp-head"><WorkerIcon name={channel.icon} size="sm" /><span>管理模型 · {channel.name}</span></span>} size="sm" flush onClose={close} footer={<>
     <span className="faint">不保留的不能派活，历史记录照常看得到</span>
     <span className="step"><Button size="sm" onClick={close}>取消</Button><Button size="sm" variant="primary" disabled={!!busy || !changed} onClick={() => void run('save')}>保存</Button></span>

@@ -11,8 +11,8 @@ import { active, listJobs } from './job.ts';
 import type { Job } from './job.ts';
 import { whos, spec, keptWhos } from './roster.ts';
 import type { Who } from './roster.ts';
-import { effortNames } from './policy.ts';
-import { readSettings } from './settings.ts';
+import { effortNames, isWorkerActive } from './policy.ts';
+import { readSettings, readMachinesAllowed } from './settings.ts';
 import type { QuotaStop, Settings } from './settings.ts';
 import { readQuotaCache } from './quota.ts';
 import type { QuotaSnapshot } from './quota.ts';
@@ -31,6 +31,8 @@ export async function readGuide(root = toolRoot): Promise<string> {
     throw new Error(`读不了指挥手册 ${file}：${(e as Error).message}。请检查这个文件的权限，或重新拉取仓库。`);
   }
   if (!text.trim()) throw new Error(`指挥手册是空的：${file}。请重新拉取仓库或重新安装派活工作台。`);
+  // 多台电脑那一节只在主人打开开关时拼进去：关着时负责人看不到，也就不会去试，手册也短一点（docs/design-machines.md 第 3 节）。
+  if (await readMachinesAllowed()) text = `${text.trimEnd()}\n\n${(await readFile(join(root, 'guide/machines.md'), 'utf8')).trim()}\n`;
   return text;
 }
 
@@ -67,10 +69,10 @@ function localTime(value: string | null | undefined) {
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-function workersSection(workers: Settings['workers'], listed: Listed) {
+function workersSection(workers: Settings['workers'], vendors: Settings['vendors'], listed: Listed) {
   const lines = keptWhos.filter(who => listedWho(listed, who)).map(who => {
     const w = workers[who], s = spec(who);
-    return `- ${s.name}（${who}）· ${s.shown}：${w.enabled ? '开启' : '已关闭，不能派'}；强度 ${w.efforts.map(e => effortNames[e]).join('、')}；快速版 ${w.fast ? '允许' : '未开放'}`;
+    return `- ${s.name}（${who}）· ${s.shown}：${isWorkerActive(workers, vendors, who) ? '开启' : '已关闭，不能派'}；强度 ${w.efforts.map(e => effortNames[e]).join('、')}；快速版 ${w.fast ? '允许' : '未开放'}`;
   });
   return ['### 主人允许的选手和强度（同 `xagents workers`）', '', ...lines, '',
     '`--who` 写法：`选手:强度[:fast]`，括号里的是选手名。以上限制由平台强制执行，`--force` 也跳不过。'].join('\n');
@@ -81,11 +83,11 @@ function quotaLine(entry: QuotaSnapshot['providers'][number]) {
   const bars = entry.bars.map(b => `${b.label} ${b.used === null ? '查不到' : `${b.approx ? '不到 ' : ''}${b.used}%`}，${localTime(b.reset)} 重置`).join('；');
   return `套餐 ${entry.plan ?? '未知'}；${bars}${entry.reached ? `；已触顶：${entry.reached}` : ''}${entry.onDemand ? `；按量付费 ${entry.onDemand}` : ''}（数据时间 ${localTime(entry.at)}）`;
 }
-async function quotaSection(quotaStop: QuotaStop, listed: Listed) {
+async function quotaSection(quotaStop: QuotaStop, listed: Listed, vendors: Settings['vendors']) {
   const endpoint = await codexEndpoint(), snapshot = await readQuotaCache(endpoint);
   const head = ['### 各家额度（读的是缓存，不联网）', ''];
   if (!snapshot) return [...head, '还没有额度数据，先运行 `xagents quota`。', ...(endpoint.custom ? [customCodexQuotaLine] : [])].join('\n');
-  const lines = snapshot.providers.filter(p => listed.some(l => l.icon === p.icon && l.reason === null)).map(entry => !entry.error ? `- ${entry.name}：${quotaLine(entry)}`
+  const lines = snapshot.providers.filter(p => listed.some(l => l.icon === p.icon && l.reason === null) && vendors[p.icon] !== false).map(entry => !entry.error ? `- ${entry.name}：${quotaLine(entry)}`
     : entry.bars.some(b => b.used !== null) ? `- ${entry.name}：这次没查到（${entry.error}）；上一次的数据：${quotaLine(entry)}`
     : `- ${entry.name}：查不到（${entry.error}）`);
   return [...head, `查询时间 ${localTime(snapshot.queriedAt)}。`, ...lines, ...(endpoint.custom ? [customCodexQuotaLine] : []), '',
@@ -153,10 +155,10 @@ async function connectionLine() {
 // 手册末尾的“这台机器现在的情况”：只读登记处，不联网、不查额度、不改任何记录。
 export async function guideAppendix(options: ListedOptions = {}): Promise<string> {
   const jobs = await listJobs().catch(e => { if (hasCode(e, 'ENOENT')) return []; throw e; });
-  const { archivedProjects, workers, limits } = await readSettings();
+  const { archivedProjects, workers, vendors, limits } = await readSettings();
   const listed = await listedProviders(options);
   return ['## 这台机器现在的情况', '', await connectionLine(), '',
     `派活限制：同时最多 ${limits.maxRunning} 件；${limits.quotaStop === null ? '额度不设停派线（主人在设置里关掉了）' : `额度用到 ${limits.quotaStop}% 停派`}（设置 → 选手与模型）`, '',
     ...(archivedProjects.length ? [`已归档项目：${archivedProjects.join('、')}。`, ''] : []),
-    workersSection(workers, listed), '', await quotaSection(limits.quotaStop, listed), '', profilesSection(jobs, listed), '', jobsSection(jobs, limits.maxRunning), ...(unlistedLine(listed) ? ['', unlistedLine(listed)] : [])].join('\n') + '\n';
+    workersSection(workers, vendors, listed), '', await quotaSection(limits.quotaStop, listed, vendors), '', profilesSection(jobs, listed), '', jobsSection(jobs, limits.maxRunning), ...(unlistedLine(listed) ? ['', unlistedLine(listed)] : [])].join('\n') + '\n';
 }

@@ -1,6 +1,7 @@
-import { refreshModelsWithBaseline, readModelsCache } from '../../src/core/models.ts';
+import { activeModelChannels, refreshModelsWithBaseline, readModelsCache } from '../../src/core/models.ts';
+import { listedProviders } from '../../src/core/listed.ts';
 import { modelsRefresher, modelsRefreshHandler, modelsKeepHandler, modelsAddHandler, modelsScheduler } from './models.ts';
-import { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, nativeTheme, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, nativeTheme, protocol, screen, session, shell } from 'electron';
 import { connect, connectArgument, connectStatus, disconnect } from '../../src/core/connect.ts';
 import { INTRO_TEXT } from '../../src/core/intro.ts';
 import { dirname, join } from 'node:path';
@@ -15,12 +16,14 @@ import { addComment, cleanComment } from '../../src/core/comments.ts';
 import { createChat, renameChat, sayInChat } from '../../src/core/chat.ts';
 import { stopChat } from '../../src/core/chat-engine.ts';
 import { sayInTeam, stopTeam } from '../../src/core/team.ts';
-import { readSettings, writeSettings, setNetworkAllowed, keepModels, addModel, loadConfiguredRoster } from '../../src/core/settings.ts';
-import { queryQuota, readQuotaCache } from '../../src/core/quota.ts';
+import { readSettings, writeSettings, setNetworkAllowed, setMachinesAllowed, readMachinesAllowed, keepModels, addModel, loadConfiguredRoster } from '../../src/core/settings.ts';
+import { addMachine, allRemoteStatus, checkMachine, localAddress, pairingText, parsePairing, readRegistry, removeMachine } from '../../src/core/machines.ts';
+import { pairCommander, unpairCommander } from '../../src/core/remote.ts';
+import { queryQuota, quotaNeedsRefresh } from '../../src/core/quota.ts';
 import type { View } from '../../src/core/view-types.ts';
 import type { Destination, CliStatus } from '../shared/ipc.ts';
 import { applyAppearance, syncBackground, titleBarOverlay, windowBackground } from './appearance.ts';
-import { jobActions, quotaRefreshHandler, quotaRefresher, settingsActions, teamActions, chatActions } from './actions.ts';
+import { jobActions, quotaRefreshHandler, quotaRefresher, settingsActions, teamActions, chatActions, machinesActions } from './actions.ts';
 import { noticeTitle, notificationTracker } from './notifications.ts';
 import type { Notice } from './notifications.ts';
 import { createTray } from './tray.ts';
@@ -30,8 +33,10 @@ import { httpsLink, securePreferences, secureSession, trustedSender, windowParti
 import { loadBounds, saveBounds } from './window-state.ts';
 import { watchRegistry } from './watch.ts';
 import { startDesktop } from './startup.ts';
-import { slimScheduler } from './slim.ts';
+import { slimScheduler, SLIM_FIRST_MS } from './slim.ts';
+import { refreshSelfcheck } from '../../src/core/selfcheck.ts';
 import { slimOld } from '../../src/core/slim.ts';
+import { remotePoller } from './remote-poll.ts';
 // Electron 自带的“原始文件函数”：不把路径里的 .asar 当虚拟目录（更新包里有 app.asar，见 update-install.ts）。
 import originalFs from 'original-fs';
 import { desktopUpdater } from './update-runtime.ts';
@@ -58,7 +63,8 @@ let closeWatch: (() => void) | undefined;
 let modelSchedule: ReturnType<typeof modelsScheduler> | undefined;
 let quotaTimer: ReturnType<typeof setInterval> | undefined;
 const QUOTA_EVERY_MS = 15 * 60_000;
-let slimmer: ReturnType<typeof slimScheduler> | undefined;
+let slimmer: ReturnType<typeof slimScheduler> | undefined, selfchecker: ReturnType<typeof slimScheduler> | undefined;
+let remoteJobs: ReturnType<typeof remotePoller> | undefined;
 let updater: Updater | undefined;
 let saving = Promise.resolve();
 let exiting = false;
@@ -165,6 +171,8 @@ else {
     modelSchedule?.stop();
     if (quotaTimer) clearInterval(quotaTimer);
     slimmer?.stop();
+    selfchecker?.stop();
+    remoteJobs?.stop();
     updater?.stop();
     tray?.destroy(); tray = undefined;
     if (!exiting) {
@@ -187,6 +195,13 @@ else {
     if (!e2eHidden) {
       slimmer = slimScheduler({ run: async () => { if ((await slimOld()).jobs.length) publish(await readDesktopView()); }, onError: console.error });
       slimmer.start();
+      // 开着多台电脑时补做隔离自检：别的电脑派活过来只读这台的自检缓存（一天有效），远程会话里自己跑不了。
+      // 启动 1 分钟后看一次，之后每小时看一次，要重做时才做（refreshSelfcheck）；打开开关时立刻看一次。
+      selfchecker = slimScheduler({ run: async () => { if (await refreshSelfcheck({ on: readMachinesAllowed })) publish(await readDesktopView()); }, onError: console.error }, SLIM_FIRST_MS, 3600_000);
+      selfchecker.start();
+      // 别的电脑上从这台派去的活：后台去问，结果写进登记处的缓存，看板跟着文件刷新（冒烟测试里不连）。
+      remoteJobs = remotePoller({ fetch: allRemoteStatus, onError: console.error });
+      remoteJobs.start();
     }
     const isolated = session.fromPartition(windowPartition);
     secureSession(isolated, devUrl);
@@ -198,13 +213,21 @@ else {
     const actions = jobActions({ readJob, decide, requestRedo, stop, comment: addComment, checkComment: cleanComment });
     const chatBridge = chatActions({ create: createChat, say: sayInChat, stop: stopChat, rename: renameChat });
     const teamBridge = teamActions({ say: sayInTeam, stop: stopTeam, checkText: cleanComment });
-    const settings = settingsActions({ readSettings, writeSettings, setNetworkAllowed,
+    // 让别的电脑能碰这台的两处（打开多台电脑、配对）先由主进程弹系统确认框：窗口里的代码伪造不了，也跳不过（docs/ui-spec.md 第 10 节）。
+    const confirmBox = async (message: string, detail: string, ok: string) => {
+      const options = { type: 'warning' as const, message, detail, buttons: ['取消', ok], defaultId: 0, cancelId: 0, noLink: true };
+      const { response } = window && !window.isDestroyed() ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+      return response === 1;
+    };
+    const settings = settingsActions({ readSettings, writeSettings, setNetworkAllowed, setMachinesAllowed,
+      confirmMachines: () => confirmBox('打开多台电脑？', '打开后，这台能派活到配对过的电脑，配对过的电脑也能派活到这台。配对要你在两台电脑上各点一次。', '打开'),
       getLogin: () => app.getLoginItemSettings().openAtLogin,
       setLogin: value => app.setLoginItemSettings({ openAtLogin: value }),
       setAppearance: value => applyAppearance(nativeTheme, value, window),
       storageChanged: () => { void slimmer?.now(); },
+      machinesChanged: on => { if (on) void selfchecker?.now(); void remoteJobs?.now(); },
     }, async () => publish(await readDesktopView()));
-    const models = modelsRefresher({ query: () => refreshModelsWithBaseline(), readCache: readModelsCache }, async () => publish(await readDesktopView()));
+    const models = modelsRefresher({ query: channel => refreshModelsWithBaseline(undefined, channel ? { channel } : undefined), readCache: readModelsCache }, async () => publish(await readDesktopView()));
     const quota = quotaRefresher({ query: () => queryQuota() }, async () => publish(await readDesktopView()));
     const guard = (event: Electron.IpcMainInvokeEvent) => {
       if (!trustedSender(event, window, pageUrl)) throw new Error('不允许的请求来源。');
@@ -270,6 +293,25 @@ else {
     ipcMain.handle(channels.settingsGet, (event, ...args: unknown[]) => { guard(event); return settings.get(args); });
     ipcMain.handle(channels.settingsSet, (event, ...args: unknown[]) => { guard(event); return settings.set(args); });
     ipcMain.handle(channels.networkAllowed, (event, ...args: unknown[]) => { guard(event); return settings.allowNetwork(args); });
+    ipcMain.handle(channels.machinesAllowed, (event, ...args: unknown[]) => { guard(event); return settings.allowMachines(args); });
+    // 多台电脑：应用自己不开端口，只经系统远程登录连出去；钥匙放 ~/.ssh，窗口拿不到钥匙内容，只拿得到公开部分组成的配对文字。
+    const machines = machinesActions({
+      list: async () => {
+        const registry = await readRegistry();
+        // 没打开系统远程登录时读不到这台的身份，地址留空，界面据此提示主人先打开。
+        return { address: await localAddress().catch(() => ''), machines: registry.machines.map(m => ({ name: m.name, address: m.address, fingerprint: m.fingerprint, added: m.added })), commanders: registry.commanders.map(c => ({ name: c.name, added: c.added })) };
+      },
+      pairingText, address: localAddress, copy: text => clipboard.writeText(text),
+      add: async (name, address) => (await addMachine(name, address)).hello, check: checkMachine, remove: removeMachine,
+      accept: pairCommander, revoke: unpairCommander,
+      pairingName: text => parsePairing(text).name,
+      confirmPair: name => confirmBox(`让 ${name} 派活到这台？`, `会在 ~/.ssh/authorized_keys 末尾加一行受限的钥匙，原文件先备份到废纸篓。${name} 送来的准备、验收命令会在这台的隔离外面跑，只和自己的电脑配对。`, '配对'),
+    }, async () => { publish(await readDesktopView()); void remoteJobs?.now(); });
+    for (const [channel, action] of [[channels.machinesList, machines.list], [channels.machinesPairingText, machines.pairingText], [channels.machinesCopy, machines.copy],
+      [channels.machinesAdd, machines.add], [channels.machinesCheck, machines.check], [channels.machinesRemove, machines.remove],
+      [channels.machinesAccept, machines.accept], [channels.machinesRevoke, machines.revoke]] as const) {
+      ipcMain.handle(channel, (event, ...args: unknown[]) => { guard(event); return action(args); });
+    }
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: '派活工作台', submenu: [{ label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => reveal({ kind: 'settings' }) }, { type: 'separator' }, { label: '退出', role: 'quit' }] },
       { label: '编辑', submenu: [{ label: '撤销', role: 'undo' }, { label: '重做', role: 'redo' }, { type: 'separator' }, { label: '剪切', role: 'cut' }, { label: '复制', role: 'copy' }, { label: '粘贴', role: 'paste' }, { label: '全选', role: 'selectAll' }] },
@@ -286,14 +328,14 @@ else {
     });
     updater.start();
     if (!e2eHidden) {
-      modelSchedule = modelsScheduler({ readCache: readModelsCache }, models, console.error);
+      modelSchedule = modelsScheduler({
+        readCache: readModelsCache,
+        activeChannels: async () => activeModelChannels(await listedProviders(), await readSettings()),
+      }, models, console.error);
       modelSchedule.start();
     }
-    // 应用开着时每 15 分钟查一次额度；启动时数据已经超过 15 分钟也查一次（冒烟测试里不查）。
+    // 应用开着时每 15 分钟查一次额度；启动时有活跃厂商缺缓存或超过 15 分钟也查一次（冒烟测试里不查）。
     quotaTimer = setInterval(() => { void quota.auto(console.error); }, QUOTA_EVERY_MS);
-    if (!e2eNotices) {
-      const cached = await readQuotaCache();
-      if (!cached || Date.now() - Date.parse(cached.queriedAt) > QUOTA_EVERY_MS) void quota.auto(console.error);
-    }
+    if (!e2eNotices && await quotaNeedsRefresh(QUOTA_EVERY_MS)) void quota.auto(console.error);
   }).catch(error => { console.error(error); app.quit(); });
 }

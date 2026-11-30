@@ -17,8 +17,8 @@ import { selection, srtPath, refreshGrokLogin, checkDeepseekLogin, checkCursorLo
 import { prepareRun, usePreparedRun } from './run-package.ts';
 import { reconcileSafely } from './runner.ts';
 import { installIcons } from './icons.ts';
-import { ensurePlatform, ensureSelfcheck } from './selfcheck.ts';
-import { ensureQuota, checkQuota } from './quota.ts';
+import { ensurePlatform, ensureSelfcheck, ensureSelfcheckCached } from './selfcheck.ts';
+import { ensureQuota, checkQuota, quotaProvidersFor } from './quota.ts';
 import { readSettings, extraDenyRead } from './settings.ts';
 import { checkChoice } from './policy.ts';
 import { isolationOf, vendorOf } from './roster.ts';
@@ -26,7 +26,9 @@ import { initialRealCheck } from './real.ts';
 import { readChat } from './chat.ts';
 
 // team：小队派的队员（docs/design-team.md），记进任务记录，看板据此画进小队卡。
-export type RunOptions = { who: string[]; project?: string; base?: string; kind?: string; title?: string; summary?: string; ro?: boolean; force?: boolean; dirtyOk?: boolean; real?: boolean | string; team?: { id: string; role: 'writer' | 'reviewer' }; worktree?: string; chat?: { id: string } };
+export type RunOptions = { who: string[]; project?: string; base?: string; kind?: string; title?: string; summary?: string; ro?: boolean; force?: boolean; dirtyOk?: boolean; real?: boolean | string; team?: { id: string; role: 'writer' | 'reviewer' }; worktree?: string; chat?: { id: string };
+  // 从别的电脑派来的（只由 remote.ts 设，命令行设不了）：记进任务，自检只读缓存，第一版只派 Codex 那一路。
+  from?: string };
 export async function launch(job: Job, cli: string) {
   const fd = await open(join(jobDir(job.id), 'supervisor.log'), 'a', 0o600);
   try {
@@ -46,10 +48,11 @@ export async function dispatch(file: string, options: RunOptions, start: typeof 
   if (!summary) throw new Error('请用 --summary 写一两句给主人看的‘要做什么’，用大白话，不写文件名和技术细节。');
   if ([...summary].length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(options.summary!)) throw new Error('--summary 请写 1–200 字，不能含控制字符。');
   if (!options.who.length) throw new Error('还没选择选手，请加上 --who codex:xhigh（可以重复）。');
-  const { workers, archivedProjects, limits, networkAllowed } = await readSettings();
+  const { workers, vendors: vendorsPolicy, archivedProjects, limits, networkAllowed } = await readSettings();
   const chosen = options.who.map(selection);
   checkListed(await listedProviders(), chosen);
-  for (const choice of chosen) checkChoice(workers, choice);
+  for (const choice of chosen) checkChoice(workers, choice, vendorsPolicy);
+  if (options.from !== undefined && (options.chat || options.team || chosen.some(s => isolationOf(s.who) !== 'codex'))) throw new Error('从别的电脑派来的活第一版只派 Codex 那一路（含借 Codex 跑的 DeepSeek），不进群聊和小队。');
   const kind = options.kind || '实现';
   if (!['修复', '实现', '审查', '调研', '测量'].includes(kind)) throw new Error('--kind 只允许修复、实现、审查、调研、测量，请修改后重试。');
   const temporaryMax = Number(process.env.XAGENTS_MAX_RUNNING ?? limits.maxRunning);
@@ -88,11 +91,16 @@ export async function dispatch(file: string, options: RunOptions, start: typeof 
   }
   const text = await prompt(project, resolve(file), network);
   const title = options.title || basename(file, extname(file));
-  const quota = await ensureQuota();
+  const quota = await ensureQuota({ providers: quotaProvidersFor(chosen) });
   checkQuota(quota, chosen, options.force, limits.quotaStop);
   if (chosen.some(s => isolationOf(s.who) !== 'codex') && !process.env.XAGENTS_FAKE_WORKER) await srtPath();
   // 替身不会启动任何真实选手，不把测试结果写成隔离通过。
-  if (!process.env.XAGENTS_FAKE_WORKER) { ensurePlatform(chosen.map(s => isolationOf(s.who))); await ensureSelfcheck(); }
+  if (!process.env.XAGENTS_FAKE_WORKER) {
+    ensurePlatform(chosen.map(s => isolationOf(s.who)));
+    // 远程会话里钥匙串锁着，自检只读这台电脑桌面应用留下的缓存（docs/design-machines.md 第 5 节）。
+    if (options.from !== undefined) await ensureSelfcheckCached(chosen.map(s => isolationOf(s.who)));
+    else await ensureSelfcheck(chosen.map(s => isolationOf(s.who)));
+  }
   await installIcons();
   const jobs: Job[] = [];
   await withLock(join(paths().cache, 'dispatch'), async () => {
@@ -109,6 +117,7 @@ export async function dispatch(file: string, options: RunOptions, start: typeof 
           ...(network ? { network: true as const } : {}),
           ...(options.team ? { team: { ...options.team } } : {}),
           ...(options.chat ? { chat: { ...options.chat } } : {}),
+          ...(options.from !== undefined ? { from: options.from } : {}),
           kind, title, summary, state: 'queued', created: now.toISOString(), queuedBy: process.pid, queuedSince: processSince(process.pid) };
         await createJob(Object.assign(job, { quota_before: quota })); jobs.push(job);
       }

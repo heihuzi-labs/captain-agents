@@ -12,7 +12,7 @@ import { jobDir, paths, toolRoot } from './paths.ts';
 import { loadProject } from './project.ts';
 import { prepareRun, prunePackages, usePreparedRun } from './run-package.ts';
 import { checkChoice } from './policy.ts';
-import { checkQuota, ensureQuota } from './quota.ts';
+import { checkQuota, ensureQuota, quotaProvidersFor } from './quota.ts';
 import { isolationOf, vendorOf } from './roster.ts';
 import { ensurePlatform, ensureSelfcheck } from './selfcheck.ts';
 import { extraDenyRead, readSettings } from './settings.ts';
@@ -182,12 +182,12 @@ export async function resumeMember(job: Job, round: number, promptBody: string):
 export async function wakeGate(choice: ReturnType<typeof selection>, project?: string): Promise<{ reason: 'blocked'; note: string } | null> {
   try {
     const settings = await readSettings();
-    checkChoice(settings.workers, choice);
+    checkChoice(settings.workers, choice, settings.vendors);
     if (project && settings.archivedProjects.includes(project)) throw new Error(`项目 ${project} 已归档，请先取消归档。`);
-    checkQuota(await ensureQuota(), [choice], false, settings.limits.quotaStop);
+    checkQuota(await ensureQuota({ providers: quotaProvidersFor([choice]) }), [choice], false, settings.limits.quotaStop);
     if (!process.env.XAGENTS_FAKE_WORKER) {
       ensurePlatform([isolationOf(choice.who)]);
-      await ensureSelfcheck();
+      await ensureSelfcheck([isolationOf(choice.who)]);
       if (isolationOf(choice.who) === 'grok') await refreshGrokLogin();
       if (vendorOf(choice.who) === 'deepseek') await checkDeepseekLogin();
     }

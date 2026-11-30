@@ -239,7 +239,7 @@ function Room({ chat, view, open }: { chat: ViewChat; view: View; open: Open }) 
 // 新建群聊：选项目、起个名字、拉选手进群（每位选强度，可设只读）。只列主人设置里开着、能进群的选手（Cursor 暂不行）。
 function NewChat({ view, close, created }: { view: View; close: () => void; created: (id: string) => void }) {
   const projects = view.projects.filter(p => !p.archived);
-  const candidates = view.roster.filter(r => view.settings.workers[r.who]?.enabled && !r.who.startsWith('cursor'));
+  const candidates = view.roster.filter(r => view.settings.vendors?.[r.vendor] !== false && view.settings.workers[r.who]?.enabled && !r.who.startsWith('cursor'));
   const [project, setProject] = useState(projects[0]?.name ?? ''), [title, setTitle] = useState('');
   const [picked, setPicked] = useState<Record<string, { effort: string; readOnly: boolean }>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState('');

@@ -12,19 +12,60 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 const good = {} as IpcMainInvokeEvent;
 const trusted = (event: IpcMainInvokeEvent) => event === good;
 
-test('模型刷新桥：验证来源/零参数，正在刷新和一分钟冷却不重复问，失败也冷却', async () => {
-  let calls = 0, updates = 0, time = 0, release!: () => void, failure = false;
-  const refresh = modelsRefresher({ now: () => time, query: async () => { calls++; await new Promise<void>(resolve => { release = resolve; }); if (failure) throw new Error('磁盘不可写'); } }, async () => { updates++; });
+test('模型刷新桥：在异步 readCache 期间占住并发锁，冷却命中不误写冷却时间；调度器按活跃通道独立时间判定', async () => {
+  let calls = 0, time = 100_000, releaseCache!: (v: ModelsCache | null) => void;
+  const pending = modelsRefresher({
+    now: () => time,
+    readCache: () => new Promise(resolve => { releaseCache = resolve; }),
+    query: async () => { calls++; },
+  }, async () => {});
+  const first = pending.refresh(['codex']);
+  // readCache 尚未返回时，第二次手动点击与 auto 都必须立即被并发锁拦下。
+  await assert.rejects(pending.refresh(['grok']), /正在刷新/);
+  await pending.auto(() => { throw new Error('不应该报错'); });
+  // 命中硬盘 1 分钟内缓存冷却：拒绝本次，但不应写入 finished 造成 60 秒后仍冷却。
+  releaseCache({ at: new Date(time - 30_000).toISOString(), channels: { codex: { at: new Date(time - 30_000).toISOString(), models: [] } } });
+  await assert.rejects(first, /刚刷新过/);
+  assert.equal(calls, 0);
+  time += 35_000;
+  const second = pending.refresh(['codex']);
+  releaseCache({ at: new Date(time - 65_000).toISOString(), channels: { codex: { at: new Date(time - 65_000).toISOString(), models: [] } } });
+  await second;
+  assert.equal(calls, 1);
+
+  // modelsScheduler 传入 activeChannels 时，哪怕全局 cache.at 很新或某家刚手动刷过，只要另一家活跃通道缺或满 24 小时就触发自动发现。
+  let autoRuns = 0;
+  const cache: ModelsCache = {
+    at: new Date(time).toISOString(),
+    channels: { codex: { at: new Date(time).toISOString(), models: [] } },
+  };
+  const scheduler = modelsScheduler({
+    readCache: async () => cache,
+    activeChannels: async () => ['codex', 'grok'],
+    now: () => time,
+  }, { auto: async () => { autoRuns++; } }, () => {});
+  scheduler.start();
+  await settle();
+  scheduler.stop();
+  assert.equal(autoRuns, 1);
+});
+
+test('模型刷新桥：验证来源与可选单通道参数，正在刷新和一分钟冷却不重复问，失败也冷却', async () => {
+  let calls: (string | undefined)[] = [], updates = 0, time = 0, release!: () => void, failure = false;
+  const refresh = modelsRefresher({ now: () => time, query: async channel => { calls.push(channel); await new Promise<void>(resolve => { release = resolve; }); if (failure) throw new Error('磁盘不可写'); } }, async () => { updates++; });
   const handler = modelsRefreshHandler(refresh, trusted);
   await assert.rejects(handler({} as IpcMainInvokeEvent), /来源/);
-  for (const args of [[1], [undefined], [[], {}]]) await assert.rejects(handler(good, ...args), /不需要参数/);
-  assert.equal(calls, 0);
-  const first = handler(good); await settle(); assert.equal(calls, 1);
+  for (const args of [[1], [undefined], ['deepseek'], ['bad'], ['codex', 'grok'], [[], {}]]) await assert.rejects(handler(good, ...args), /参数|通道/);
+  assert.equal(calls.length, 0);
+  const first = handler(good); await settle(); assert.deepEqual(calls, [undefined]);
   await assert.rejects(handler(good), /正在刷新/); release(); await first; assert.equal(updates, 1);
   time = 59_999; await assert.rejects(handler(good), /刚刷新/);
-  time = 60_000; const second = handler(good); await settle(); release(); await second; assert.equal(calls, 2);
-  failure = true; time += 60_000; const third = handler(good); const rejected = assert.rejects(third, /磁盘/); await settle(); release(); await rejected;
-  await assert.rejects(handler(good), /刚刷新/); assert.equal(updates, 2);
+  await assert.rejects(handler(good, 'codex'), /刚刷新/);
+  time = 60_000; const second = handler(good, 'codex'); await settle(); release(); await second; assert.deepEqual(calls, [undefined, 'codex']);
+  // 单通道冷却互不挡住另一个通道，同通道 1 分钟内拒绝，失败也冷却。
+  const third = handler(good, 'grok'); await settle(); release(); await third; assert.deepEqual(calls, [undefined, 'codex', 'grok']);
+  failure = true; time += 60_000; const fourth = handler(good, 'cursor'); const rejected = assert.rejects(fourth, /磁盘/); await settle(); release(); await rejected;
+  await assert.rejects(handler(good, 'cursor'), /刚刷新/); assert.equal(updates, 3);
 });
 
 test('模型刷新桥：一分钟内已有 CLI/前次启动写的缓存也不重复问', async () => {

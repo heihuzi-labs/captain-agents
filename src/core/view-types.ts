@@ -2,8 +2,8 @@ import type { Activity, Batch, Job, Rating, Timing, Who } from './job.ts';
 import type { Stat } from './stats.ts';
 import type { Profile, TagKind } from './profiles.ts';
 import type { Provider } from './quota.ts';
-import type { Effort } from './roster.ts';
-import type { WorkersPolicy } from './policy.ts';
+import type { Effort, Vendor } from './roster.ts';
+import type { VendorsPolicy, WorkersPolicy } from './policy.ts';
 import type { Limits, Storage } from './settings.ts';
 import type { DashboardSlice } from './dashboard.ts';
 import type { ChannelMessage, ReviewItem, TeamPhase, TeamReason, TeamState } from './team.ts';
@@ -30,6 +30,9 @@ export type ViewJob = Pick<Job, 'id' | 'batch' | 'project' | 'who' | 'model' | '
   activity: Activity[];
   // 每一步的时间；老任务没有记录时为 null。给人看的话用 src/core/duration.ts 的 describeTiming。
   timing: Timing | null;
+  // 从这台派到别的电脑的活才有（docs/ui-spec.md 第 14 节“别的电脑上的活”）：在哪台、上次问到的时间、
+  // 之后最近一次没问到的原因（问到了是 null）。这件活在界面上只读。
+  remote?: { machine: string; seen: string; offline: string | null };
 };
 // 设置“选手与模型 → 管理模型”用的数据（docs/design-models.md）。每个通道一组；models = 最近发现的名单 ∪ 这个通道已有的选手。
 // kept：主人保留着（会出现在选手表里）；builtin：内置选手；fresh：主人上次保存选择之后新冒出来的（标“新”）；
@@ -41,7 +44,7 @@ export type ViewModel = {
 };
 export type ViewModels = {
   at: string | null;
-  channels: { channel: ModelChannel; name: string; icon: string; discoverable: boolean; at: string | null; error: string | null; models: ViewModel[] }[];
+  channels: { channel: ModelChannel; name: string; icon: string; discoverable: boolean; listed?: boolean; at: string | null; error: string | null; models: ViewModel[] }[];
 };
 // 协作页的一个项目群（docs/ui-spec.md 第 17 节）。成员的活仍在 jobs 里（带 chat），工作卡的进度从那里读。
 // members[].state：working 正在动手；queued 排队等；idle 空闲。messages：最近 300 条，旧的在前。
@@ -84,14 +87,15 @@ export type ViewTeam = {
 };
 export type View = {
   updated: string;
-  settings: { keepAwake: boolean; notifications: boolean; storage: Storage; limits: Limits; workers: WorkersPolicy };
+  settings: { keepAwake: boolean; notifications: boolean; storage: Storage; limits: Limits; workers: WorkersPolicy; vendors: VendorsPolicy };
   // 自动清理旧日志的账：清过几件、一共腾出多少字节、现在按设置的天数有几件到期待清（清理关着也照算）。
   storage: { slimmedJobs: number; freedBytes: number; due: number };
   // 表现页的仪表盘：每个时间范围 × （全部项目 + 每个项目）各一份，界面按筛选取用，不自己算。
   dashboard: DashboardSlice[];
   unlisted: { name: string; reason: string }[];
-  roster: { who: Who; name: string; model: string; efforts: Effort[]; fastSupported: boolean }[];
-  selfcheck: { ok: boolean | null; at: string | null; note: string };
+  roster: { who: Who; vendor: Vendor; name: string; model: string; efforts: Effort[]; fastSupported: boolean }[];
+  // none：一个选手都没装，没有可测的隔离（ok 为 false，但不是“没过”）。
+  selfcheck: { ok: boolean | null; at: string | null; note: string; none?: true };
   // at：这家额度的数据时间；failed：这次没查到（bars 里是上一次的数据，at 也是上一次的时间）。
   quota: { name: string; icon: Provider; plan: string | null; at: string | null; failed?: true; bars: {
     label: string; used: number | null; approx?: boolean; reset: string | null;

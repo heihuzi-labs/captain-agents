@@ -16,7 +16,6 @@
   ],
   "downloadBases": [
     "https://heihuzi.oss-cn-beijing.aliyuncs.com/captain-agents/stable/{version}/",
-    "https://heihuzi-prod-tokyo-downloads.oss-ap-northeast-1.aliyuncs.com/captain-agents/stable/{version}/",
     "https://github.com/heihuzi-labs/captain-agents/releases/download/v{version}/"
   ],
   "legacyBase": "https://github.com/heihuzi-labs/captain-agents/releases/download/v{version}/"

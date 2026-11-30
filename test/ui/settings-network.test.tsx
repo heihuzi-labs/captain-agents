@@ -8,7 +8,7 @@ import { fixtureBridge, fixtureView } from './fixtures.tsx';
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 function setup() {
   localStorage.setItem('xa.settings-page', 'network');
-  let current: Values = { keepAwake: true, notifications: true, appearance: 'system', openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 }, workers: fixtureView().settings.workers, networkAllowed: false };
+  let current: Values = { keepAwake: true, notifications: true, appearance: 'system', openAtLogin: false, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 }, workers: fixtureView().settings.workers, vendors: fixtureView().settings.vendors, networkAllowed: false, machinesAllowed: false };
   const setNetworkAllowed = vi.fn(async (on: boolean) => { current = { ...current, networkAllowed: on }; return structuredClone(current); });
   const setSettings = vi.fn();
   window.xa = fixtureBridge({ getSettings: vi.fn(async () => structuredClone(current)), setSettings, setNetworkAllowed });

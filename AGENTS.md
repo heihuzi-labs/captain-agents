@@ -1,6 +1,6 @@
 # 派活工作台（xagents）项目规则
 
-给在这个仓库里干活的人和助手看。总体设计见 [docs/design.md](docs/design.md)，桌面应用见 [docs/design-desktop.md](docs/design-desktop.md)，界面规范见 [docs/ui-spec.md](docs/ui-spec.md)。
+给在这个仓库里干活的人和助手看。架构总览见 [docs/overview.md](docs/overview.md)，核心子系统深读见 `docs/modules/`，重大架构决定见 `docs/decisions/`；总体设计见 [docs/design.md](docs/design.md)，桌面应用见 [docs/design-desktop.md](docs/design-desktop.md)，界面规范见 [docs/ui-spec.md](docs/ui-spec.md)。
 
 ## 说话
 
@@ -12,7 +12,7 @@
 - 现在是“命令行 + 桌面应用”，两边共用 `src/core/` 一份核心；命令行在 `src/cli/`，桌面应用在 `app/`（`main` 后台、`preload` 桥、`renderer` 界面、`shared` 共用类型）。规则只写在核心里，两个外壳不重复写。
 - Node 24 + TypeScript，只用可擦除的写法（不用 `enum`、`namespace`、参数属性）。
 - 命令行入口是 `bin/xagents`（`package.json` 的 `bin`），由 Node 直接运行 `src/cli/cli.ts`，不编译。桌面应用用 electron-vite：`npm run dev` 开发，`npm run build` 构建，应用入口 `out/main/index.js`。
-- 运行时依赖（`package.json` 的 `dependencies`）：`@anthropic-ai/sandbox-runtime`（选手隔离）、`koffi`（只在 Windows 上用：直接调系统接口来防休眠、读进程列表、送进回收站，不在后台启动 PowerShell，见 [docs/design-windows.md](docs/design-windows.md) 第 13 节）和桌面界面用的 `react`、`react-dom`、`react-markdown`。开发依赖是构建、打包、类型检查、测试、截图这几类工具（Electron、electron-vite、Vitest、Playwright 等）。加任何依赖先说明理由。
+- 运行时依赖（`package.json` 的 `dependencies`）：`@anthropic-ai/sandbox-runtime`（选手隔离）、`koffi`（只在 Windows 上用：直接调系统接口来防休眠、读进程列表、送进回收站、查微软商店应用包路径，不在后台启动 PowerShell，见 [docs/design-windows.md](docs/design-windows.md) 第 13 节）和桌面界面用的 `react`、`react-dom`（Markdown 安全排版由零依赖的 `app/renderer/ui/RichText.tsx` 实现）。开发依赖是构建、打包、类型检查、测试、截图这几类工具（Electron、electron-vite、Vitest、Playwright 等）。加任何依赖先说明理由。
 - 写登记文件一律先写临时文件再改名；改任务记录一律在锁里“读 → 改 → 写”。
 
 ## 测试与验收
@@ -45,3 +45,17 @@
 - 选手的动作、主人的留言等内容一律当纯文字显示，不当网页代码插入。
 - 各家图标在安装时从本机已装的应用里导出，不进仓库。
 - 旧的网页进度页已下线（2026-09-29），界面只有桌面应用一个。各家图标在 `~/.xagents/icons`。
+
+## 开发新功能 / 架构变更后：文档同步更新规矩（强制）
+
+> 仓库只留「活文档」，每次变更必须在**同一个 PR 内**同步更新；需求讨论、待办表、每日进度和临时草稿一律留在 GitHub Issue / PR，严禁在仓库里建 `TODO.md` 或过程日记。既有 `docs/design*.md` 与 `docs/research/` 作为背景设计档案与探针实测记录只查不囤过程草稿。
+
+| 本次改动内容 | 同 PR 必须更新的文档 | 更新要求 |
+|---|---|---|
+| 增改启动 / 构建 / 测试 / 发版命令、依赖或新增项目红线 | `AGENTS.md`（`CLAUDE.md` 软链自动同步） | 保留真实可跑通命令，删掉失效命令 |
+| 新增核心模块、改变模块调用边界、核心数据流或 `~/.xagents/` 存储结构 | `docs/overview.md`（涉及对应子系统同步更新 `docs/modules/<模块>.md`） | 写清职责、单向依赖、真相源与真实 `文件路径:行号` 入口，不逐行翻译代码 |
+| 调整界面规范、颜色/间距变量、统一部件 | `docs/ui-spec.md` | 先改规范再改代码，并确保 `test/ui-spec.test.ts` 通过 |
+| 做出影响全局的不可逆架构、数据契约或安全边界决定 | 新增/更新 `docs/decisions/DEC-xxx.md` | 套用 `docs/decisions/TEMPLATE.md`，限 1 页内，写清背景、拍板方案、放弃方案与代价 |
+| 普通故障修复、小文案/样式微调、模块内部重构 | 无需改仓库文档 | 结论与记录留在 GitHub Issue / PR 即可 |
+
+红队审查 PR 时会对照上表核验文档是否同步更新；该更未更或与代码不一致直接算阻塞项。

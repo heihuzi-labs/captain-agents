@@ -19,7 +19,7 @@ Try that for a few days and the cracks show. Who is doing what, and how far they
 Captain Agents is the small tool that pins that routine down:
 
 - One command gives each job its own git worktree and sends the brief out. The same brief can go to several workers at once so you can compare.
-- Workers only write inside their worktree, only reach their own vendor's model servers, can't read your secrets or other vendors' logins, and can't change any AI's global config. The limits live in the code, a self-check runs daily, and nothing gets dispatched if it fails.
+- On macOS, workers only write inside their worktree, stay offline by default (unless the owner flips the global network switch in Settings), can't read your secrets or other vendors' logins, and can't change any AI's global config, verified by a daily self-check that blocks dispatch on failure. Windows supports Codex and DeepSeek (via Codex) using Codex's built-in sandbox without self-check: writes stay inside the worktree, while reading secrets and network access are not blocked.
 - When a job is done, the lead reruns the checks outside the sandbox and records the result, instead of taking the worker's word for it.
 - The lead scores every job and leaves a note. Over time that adds up to a profile per worker: completion rate, pass rate, time, quota spent. The next time you pick someone, you have something to go on.
 
@@ -39,14 +39,14 @@ On your side there is a desktop app. The board shows what's running and what's d
 <td><img src="docs/images/settings-workers.png" alt="Workers and models"><br><sub>Settings: allowed workers and efforts, how many at once, when to stop on quota</sub></td>
 </tr>
 <tr>
-<td><img src="docs/images/settings-connect-dark.png" alt="Connect AIs"><br><sub>One-click connect, so Claude, Codex, Grok and Cursor all remember to use piework</sub></td>
+<td><img src="docs/images/settings-connect-dark.png" alt="Connect AIs"><br><sub>One-click connect, so Claude, Codex, Grok, Cursor and DeepSeek Harness all remember to use xagents</sub></td>
 <td><img src="docs/images/decide.png" alt="Pick one"><br><sub>Both workers finished: pick the one to use, or neither</sub></td>
 </tr>
 </table>
 
 ## Getting it running
 
-You need a Mac (only tested on Apple silicon so far), Node.js 24 or newer, and pnpm. Also install and sign in to at least one of: [Codex](https://github.com/openai/codex) (by default the copy bundled with the ChatGPT app; set `XAGENTS_CODEX` to use another), the Grok CLI `grok`, or the Cursor CLI `cursor-agent`. For DeepSeek, install Codex and run `xagents login deepseek`, then paste your DeepSeek API key (pay per use). Codex keeps the key in a separate folder of its own, so your ChatGPT login is not touched.
+Works on macOS (Apple silicon and Intel) and Windows x64 (Windows supports Codex and DeepSeek via Codex using Codex's built-in sandbox), with Node.js 24 or newer and pnpm. Also install and sign in to at least one of: [Codex](https://github.com/openai/codex) (by default the copy bundled with the ChatGPT app; set `XAGENTS_CODEX` to use another), the Grok CLI `grok`, or the Cursor CLI `cursor-agent`. For DeepSeek, install Codex and run `xagents login deepseek`, then paste your DeepSeek API key (pay per use). Codex keeps the key in a separate folder of its own, so your ChatGPT login is not touched.
 
 ```sh
 git clone https://github.com/heihuzi-labs/captain-agents.git && cd captain-agents
@@ -62,21 +62,21 @@ xagents verify <job-id>
 
 `task.md` is the brief for the worker: what to do and what to leave alone. There's an example in [docs/examples/task.md](docs/examples/task.md) (in Chinese). The follow-up commands for deciding, scoring and cleaning up are all in `xagents --help`.
 
-To make an AI the lead, tell it to run `xagents guide` first; it gets the commander's manual in brief (the must-follow rules and a chapter index; it fetches chapters as needed) plus the current state of this machine. If you'd rather not repeat that, run `xagents connect claude` (same for `codex` and `cursor`; Grok shares Claude's file) to put that line into its persistent instructions. There's also a skill for Claude Code in [skill/SKILL.md](skill/SKILL.md).
+To make an AI the lead, tell it to run `xagents guide` first; it gets the commander's manual in brief (the must-follow rules and a chapter index; it fetches chapters as needed) plus the current state of this machine. Multi-worker collaboration is also available via project group chats (`xagents chat`) and Mac-to-Mac remote dispatch. If you'd rather not repeat that line, run `xagents connect claude` (same for `codex`, `cursor`, and `dsh`; Grok shares Claude's file) to put it into the lead's persistent instructions. There's also a skill for Claude Code / AI assistants in [skill/SKILL.md](skill/SKILL.md).
 
 The desktop app:
 
 ```sh
-npm run install-app      # package it and put it in /Applications
+npm run install-app      # package it and put it in /Applications (macOS)
 ```
 
 During development you can also run it with `npm run build && npx electron .`.
 
-If you'd rather not build from source, download the packaged app for Mac from the [releases page](https://github.com/heihuzi-labs/captain-agents/releases/latest): get `captain-agents_<version>_macos-arm64.zip` (Apple silicon) or `captain-agents_<version>_macos-x64.zip` (Intel), unzip it, drag the app into Applications and open it. The app is signed with an Apple Developer ID and notarized, so it opens right after download. An app installed this way carries the whole platform and needs no source checkout: install the `xagents` command from Settings → 通用 → 命令行, and when a new version is out the app tells you; download it and restart. It only contacts our download bucket and the releases page, sends nothing about your machine, and the automatic check can be turned off in Settings. Apps built from source with `npm run install-app` ship with updates off.
+If you'd rather not build from source, download the packaged app from the [releases page](https://github.com/heihuzi-labs/captain-agents/releases/latest): get `captain-agents_<version>_macos-arm64.zip` (Apple silicon), `captain-agents_<version>_macos-x64.zip` (Intel Mac), or `captain-agents_<version>_windows-x64.exe` (Windows x64). On Mac, the app is signed with an Apple Developer ID and notarized, so it opens right after dragging it into Applications. An app installed from a release carries the whole platform and needs no source checkout: install the `xagents` command from Settings → 通用 → 命令行, and when a new version is out the app tells you; download it and restart. It only contacts our download bucket and the releases page, sends nothing about your machine, and the automatic check can be turned off in Settings. Apps built from source with `npm run install-app` ship with updates off.
 
 ## Settings
 
-Most settings live in the app: which workers and reasoning efforts are allowed, whether fast mode is on, how many jobs may run at once, and at what quota level to stop dispatching. They can only be stricter than the defaults, never looser.
+Most settings live in the app: an AI-level switch per vendor (completely stops dispatching, background quota polling, and model discovery), individual model/effort/fast toggles, concurrency limits, quota thresholds, plus global switches for worker network access and Mac-to-Mac remote dispatch. They can only be stricter than the defaults, never looser.
 
 Two things are set by hand. To keep a private folder of yours away from workers too, add `"denyReadHome": [".my-secrets"]` (relative to your home directory) to `~/.xagents/config.json`. For a project's own sensitive folders, pass `--deny-read` when you register it (relative to the repo). The registry lives in `~/.xagents`; set `XAGENTS_HOME` to move it.
 

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type { ViewJob } from '../../../src/core/view-types.ts';
 import type { defaultColumns } from '../../shared/ipc.ts';
 import type { Entry, Target } from '../lib/board.ts';
-import { awaitingReply, awakeSince, fmtAgo, fmtDur, human, secondsSince } from '../lib/board.ts';
+import { awaitingReply, awakeSince, fmtAgo, fmtDur, fmtTime, human, secondsSince } from '../lib/board.ts';
 import { sleptSeconds } from '../../../src/core/duration.ts';
 import { subscribeTick } from '../lib/ticker.ts';
 import { dimmed, NO_PROJECT, outcomeOf, projectGroups, readExpanded, rememberExpanded } from '../lib/history.ts';
@@ -17,6 +17,18 @@ export function ProjectTag({ name }: { name?: string }) {
 // 群聊小标签：这件活来自协作页的一个项目群（第 14 节）。和项目标签一起靠右，排在它前面。
 export function ChatTag({ on }: { on: boolean }) {
   return on ? <Chip tone="acc" title="协作页里的项目群聊，点开回到群里">群聊</Chip> : null;
+}
+// 电脑名小标签：从这台派到别的电脑的活才有，任何时候都写（docs/ui-spec.md 第 14 节“别的电脑上的活”）。
+// 连不上时换提醒色，悬停写上次看到的时间。
+export function MachineTag({ job }: { job?: ViewJob }) {
+  const r = job?.remote;
+  if (!r) return null;
+  return <Chip tone={r.offline ? 'warn' : 'neutral'} title={r.offline ? `连不上 ${r.machine}，上次看到 ${fmtTime(r.seen, true)}` : `在 ${r.machine} 上做`}>{r.machine}</Chip>;
+}
+// 连不上那台时，在跑、排队的卡上写明显示的是上次看到的样子；悬停写原因。
+function Offline({ job }: { job: ViewJob }) {
+  const r = job.remote;
+  return r?.offline ? <div className="muted card-note" title={r.offline}>连不上 · 上次看到 {fmtTime(r.seen, true)}</div> : null;
 }
 // 群里排队等动手的成员，一行写完（和“正在 …”同一种写法）。
 function Waiting({ names }: { names?: string[] }) {
@@ -79,8 +91,10 @@ export const RunningCard = memo(function RunningCard({
     label = useRef<HTMLSpanElement>(null);
   const last = job.activity.at(-1)?.at || job.started;
   // 较久没有新动作：进度条变琥珀色，不写字；悬停提示写事实。
+  // 连不上那台时不知道它最近有没有动作，进度条不因“较久没动作”变色。
+  const offline = !!job.remote?.offline;
   useEffect(() => subscribeTick(() => {
-    const quiet = secondsSince(last) >= 600,
+    const quiet = !offline && secondsSince(last) >= 600,
       age = awakeSince(job);
     progress.current?.classList.toggle('quiet', quiet);
     if (card.current) card.current.title = quiet ? `最近 ${Math.floor(secondsSince(last) / 60)} 分钟没有新动作` : '';
@@ -89,7 +103,7 @@ export const RunningCard = memo(function RunningCard({
       progress.current?.classList.toggle('over', age > typical);
       label.current.textContent = age > typical ? `比平时久 ${fmtDur(age - typical, true)}` : `大约还要 ${fmtDur(typical - age, true)}`;
     }
-  }), [last, job, typical]);
+  }), [last, job, typical, offline]);
   // 用时不含电脑休眠：把开始时间往后挪休眠那么久，计时器就少算了。
   const awake = useMemo(() => {
     const start = Date.parse(job.started);
@@ -99,9 +113,9 @@ export const RunningCard = memo(function RunningCard({
   const doing = [...job.activity].reverse().find(a => a.kind !== 'say' && a.at >= job.started);
   const body = <>
     <WorkerRow job={job} workers={workers} detail="setting" end={<Elapsed job={awake} className="elapsed" />} />
-    {!group && <div className="ctitle"><span className="ellip">{chat?.title ?? job.title}</span><ChatTag on={!!chat} /><ProjectTag name={project} /></div>}
+    {!group && <div className="ctitle"><span className="ellip">{chat?.title ?? job.title}</span><ChatTag on={!!chat} /><MachineTag job={job} /><ProjectTag name={project} /></div>}
     {typical && <div className="prog" ref={progress}><div className="track"><i ref={bar} /></div><div className="plabel"><span className="r" ref={label} /><span>通常 {fmtDur(typical, true)}</span></div></div>}
-    <div className="doing"><span>正在</span><b>{doing ? human(doing).replace(/^在/, '') : '看题目'}</b></div>
+    {offline ? <Offline job={job} /> : <div className="doing"><span>正在</span><b>{doing ? human(doing).replace(/^在/, '') : '看题目'}</b></div>}
     <Waiting names={chat?.waiting} />
   </>;
   const onClick = () => open(chat ? { kind: 'chat', id: chat.id } : { kind: 'job', id: job.id });
@@ -124,7 +138,8 @@ export const QueuedCard = memo(function QueuedCard({
 }) {
   return <Card compact hue={hue} marked={awaitingReply(job)} onClick={() => open({ kind: 'job', id: job.id })} data-job={job.id} data-queued="">
     <WorkerRow job={job} workers={workers} detail="setting" end={<Chip>排队</Chip>} />
-    <div className="ctitle"><span className="ellip muted">{job.title}</span><ProjectTag name={project} /></div>
+    <div className="ctitle"><span className="ellip muted">{job.title}</span><MachineTag job={job} /><ProjectTag name={project} /></div>
+    <Offline job={job} />
   </Card>;
 });
 type EntryProps = {
@@ -155,11 +170,11 @@ export const AttentionCard = memo(function AttentionCard({
   const note = e.members.length > 1 ? checkSummary(e.members, e.target.kind === 'chat' ? '位' : '家') : '';
   return <Card hue={hue} marked={e.members.some(awaitingReply)} onClick={() => open(e.target)}>
     <div className="crow"><Chip tone={decide || e.type === 'lost' ? 'neutral' : 'bad'}>{word}</Chip><span className="faint when">{fmtAgo(secondsSince(j.ended || j.started))}</span></div>
-    <div className="ctitle"><span className="who ellip">{e.title}</span><ChatTag on={e.target.kind === 'chat'} /><ProjectTag name={project} /></div>
+    <div className="ctitle"><span className="who ellip">{e.title}</span><ChatTag on={e.target.kind === 'chat'} /><MachineTag job={j} /><ProjectTag name={project} /></div>
     {note && <div className="muted card-note">{note}</div>}
     <div className="lines">{e.members.map(m => <WorkerRow key={m.id} job={m} workers={workers} detail={decide ? 'full' : 'setting'} />)}</div>
     {!decide && <div className="faint card-note">{e.type === 'lost' ? '做到一半停了' : e.type === 'check' ? '有检查没通过' : '没能做完'}</div>}
-    <div className="hint">负责人会处理，你也可以点开插手</div>
+    <div className="hint">{j.remote ? '负责人会处理' : '负责人会处理，你也可以点开插手'}</div>
   </Card>;
 }, sameEntry);
 function outcome(m: ViewJob): ReactNode {
@@ -176,7 +191,7 @@ function DoneRow({ entry: e, workers, open }: { entry: Entry; workers: Workers; 
   const dropped = e.members.every(m => m.decision?.kind === 'drop');
   return <MemberRow className={'done-row' + (dropped ? ' done-dropped' : '')} marked={e.members.some(awaitingReply)} onClick={() => open(e.target)} title={e.title}>
     <span className="done-icons">{e.members.map(m => <span key={m.id} className={dimmed(e, m) ? 'icon-dim' : undefined}><WorkerIdentity job={m} workers={workers} size="sm" iconOnly /></span>)}</span>
-    {e.target.kind === 'team' || e.target.kind === 'chat' ? <span className="done-title crow"><span className="ellip">{e.title}</span>{e.target.kind === 'chat' ? <ChatTag on /> : <Chip>搭档审改</Chip>}</span> : <span className="ellip done-title">{e.title}</span>}
+    {e.target.kind === 'team' || e.target.kind === 'chat' ? <span className="done-title crow"><span className="ellip">{e.title}</span>{e.target.kind === 'chat' ? <ChatTag on /> : <Chip>搭档审改</Chip>}</span> : e.members[0].remote ? <span className="done-title crow"><span className="ellip">{e.title}</span><MachineTag job={e.members[0]} /></span> : <span className="ellip done-title">{e.title}</span>}
     {seconds != null && <span className="faint num done-time">{fmtDur(seconds, true)}</span>}
     {result != null && <span className="done-end">{result}</span>}
   </MemberRow>;

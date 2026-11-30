@@ -19,10 +19,10 @@
 git --version; node --version; pnpm --version
 ```
 
-取代码（公开仓库的探针分支；验收过后会合进主线）：
+取公开仓库主线代码：
 
 ```powershell
-git clone -b probe/windows https://github.com/heihuzi-labs/captain-agents.git
+git clone https://github.com/heihuzi-labs/captain-agents.git
 cd captain-agents
 pnpm install --frozen-lockfile
 ```
@@ -74,7 +74,7 @@ DeepSeek（主人愿意的话）：`node src/cli/cli.ts login deepseek`，再用
 
 ## 3. 桌面应用
 
-安装程序从探针分支最近一次“Build desktop”流水线的附件里取（`captain-agents_<版本>_windows-x64.exe`），或在本机 `npm run pack -- win-x64`。安装包没有代码签名，Windows 会提醒“未知发布者”，这是已知的。
+安装程序从最近一次正式发版页或“Build desktop”流水线的附件里取（`captain-agents_<版本>_windows-x64.exe`），或在本机 `npm run pack -- win-x64`。安装包没有代码签名，Windows 会提醒“未知发布者”，这是已知的。
 
 安装向导可选“只给我装 / 给所有人装”和安装位置（给所有人装需要管理员确认）。分别检查默认位置和另一个英文目录，安装后的程序文件应叫 `captain-agents.exe`，开始菜单和窗口显示名仍是“派活工作台”。
 

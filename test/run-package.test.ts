@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { context, root } from './helpers.ts';
 import { prepareRun, prunePackages, usePreparedRun } from '../src/core/run-package.ts';
 import { command, resumeCommand, selection } from '../src/core/workers.ts';
-import { codexPermissions, sandbox } from '../src/core/sandbox.ts';
+import { CODEX_OPEN_NETWORK, codexPermissions, sandbox } from '../src/core/sandbox.ts';
 import { jobDir } from '../src/core/paths.ts';
 import { createJob, readJob, updateJob } from '../src/core/job.ts';
 import type { Job } from '../src/core/job.ts';
@@ -90,15 +90,29 @@ test('切换成功后只留当前和上一轮的运行包，更早的删掉；�
 for (const who of ['codex', 'grok'] as const) {
   test(`${who} 联网开着派的任务：旧权限能完整核对，续接照常，联网状态不变`, { skip: winTable }, async t => {
     const { job } = await setup(t, who, { network: true, mode: 'workspace-write' });
-    if (who === 'codex') assert.match(job.command!.args.find(a => a.startsWith('permissions.xa='))!, /,network=\{enabled=true\}\}$/);
+    if (who === 'codex') assert.ok(job.command!.args.find(a => a.startsWith('permissions.xa='))!.endsWith(CODEX_OPEN_NETWORK + '}'));
     const second = await prepareRun(job, '第二轮', { denyReadExtra: ['new-secret'], denyReadHome: [] }, resume);
     assert.ok(second.isolation.denyReadExtra.includes('old-secret')); assert.ok(second.isolation.denyReadExtra.includes('new-secret'));
     if (who === 'codex') {
       const table = second.actual.args.find(a => a.startsWith('permissions.xa='))!;
-      assert.match(table, /extends=":workspace"/); assert.match(table, /,network=\{enabled=true\}\}$/); assert.match(table, /new-secret"="deny"/);
+      assert.match(table, /extends=":workspace"/); assert.ok(table.endsWith(CODEX_OPEN_NETWORK + '}')); assert.match(table, /new-secret"="deny"/);
+      assert.equal(second.actual.args[second.actual.args.indexOf('--enable') + 1], 'network_proxy');
     }
   });
 }
+
+// 2026-10-18 以前联网开着的 Codex 任务，权限表只写了 enabled=true（选手连得上本机钥匙代理）。续接时照样认得出来，
+// 新一轮按现在的写法生成：走 Codex 的联网代理、启动参数带 --enable network_proxy。
+test('2026-10-18 以前联网开着的 Codex 任务续接时换成走代理的新写法', { skip: winTable }, async t => {
+  const { job } = await setup(t, 'codex', { network: true, mode: 'workspace-write' });
+  const position = job.command!.args.findIndex(arg => arg.startsWith('permissions.xa='));
+  job.command!.args[position] = job.command!.args[position].slice(0, -(CODEX_OPEN_NETWORK.length + 1)) + ',network={enabled=true}}';
+  job.command!.args.splice(job.command!.args.indexOf('--enable'), 2);
+  assert.ok(!job.command!.args.includes('network_proxy'));
+  const second = await prepareRun(job, '第二轮', { denyReadExtra: [], denyReadHome: [] }, resume);
+  assert.ok(second.actual.args.find(a => a.startsWith('permissions.xa='))!.endsWith(CODEX_OPEN_NETWORK + '}'));
+  assert.equal(second.actual.args[second.actual.args.indexOf('--enable') + 1], 'network_proxy');
+});
 
 test('旧权限无法完整识别、旧禁读被读例外覆盖、网络不符，一律拒绝且不切换旧包', { skip: winTable }, async t => {
   const { job } = await setup(t);

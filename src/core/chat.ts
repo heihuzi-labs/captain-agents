@@ -175,7 +175,7 @@ export async function createChat(options: CreateChatOptions): Promise<Chat> {
     throw e;
   });
   if (settings.archivedProjects.includes(project.name)) throw new Error('这个项目已归档，请先取消归档再开群。');
-  for (const member of members) checkChoice(settings.workers, member);
+  for (const member of members) checkChoice(settings.workers, member, settings.vendors);
   const base = (await git(project.repo, ['rev-parse', '--verify', 'refs/heads/main^{commit}'])).trim();
   const suffix = project.name.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
   const prefix = `${stamp()}-${suffix}`;

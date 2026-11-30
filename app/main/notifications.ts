@@ -34,6 +34,7 @@ function decisionNotice(view: View, job: ViewJob): Notice {
 function replyNotices(view: View): Notice[] {
   const items: Notice[] = [];
   for (const j of view.jobs) {
+    if (j.remote) continue;
     const who = view.workers[j.who].name;
     j.comments.forEach((c, i) => {
       if (c.by === 'lead' && j.comments[i - 1]?.by === 'owner') {
@@ -60,8 +61,9 @@ function chatNotices(view: View): Notice[] {
       target: { kind: 'chat' as const, id: chat.id } })));
 }
 // 负责人新拍的板、回复主人的留言，以及小队进入“等负责人”。做完、出错、任务失联、验收没过不发。
+// 别的电脑上的活第一版不发（docs/ui-spec.md 第 14 节）：拍板、回复都记在那台。
 export function notices(view: View): Notice[] {
-  return [...view.jobs.filter(j => j.decision?.by === 'lead').map(j => decisionNotice(view, j)), ...replyNotices(view), ...teamNotices(view), ...chatNotices(view)];
+  return [...view.jobs.filter(j => j.decision?.by === 'lead' && !j.remote).map(j => decisionNotice(view, j)), ...replyNotices(view), ...teamNotices(view), ...chatNotices(view)];
 }
 type BatchMeta = { id: string; title: string; order: Map<string, number> };
 function batchesOf(view: View) {

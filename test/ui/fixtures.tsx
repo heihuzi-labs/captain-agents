@@ -1,17 +1,18 @@
 import { vi } from 'vitest';
-import { effectiveWorkers } from '../../src/core/policy.ts';
-import { whos, spec, allowedEfforts, supportsFast } from '../../src/core/roster.ts';
+import { effectiveVendors, effectiveWorkers } from '../../src/core/policy.ts';
+import { whos, spec, allowedEfforts, supportsFast, vendorOf } from '../../src/core/roster.ts';
 import type { XaBridge } from '../../app/shared/ipc.ts';
 import type { View, ViewJob } from '../../src/core/view-types.ts';
 import type { ConnectStatus } from '../../src/core/intro.ts';
 // 缺省选手设置，直接用核心算出来的，不另写一份。
 const workerPolicies = effectiveWorkers(undefined);
+const vendorPolicies = effectiveVendors(undefined);
 export const fixtureView = (): View => ({
-  settings: { keepAwake: true, notifications: true, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 }, workers: structuredClone(workerPolicies) },
+  settings: { keepAwake: true, notifications: true, storage: { slim: true, days: 14 }, limits: { maxRunning: 12, quotaStop: 80 }, workers: structuredClone(workerPolicies), vendors: structuredClone(vendorPolicies) },
   storage: { slimmedJobs: 0, freedBytes: 0, due: 0 },
   dashboard: [],
   unlisted: [],
-  roster: whos.map(who => ({ who, name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })),
+  roster: whos.map(who => ({ who, vendor: vendorOf(who), name: spec(who).name, model: spec(who).shown, efforts: allowedEfforts(who), fastSupported: supportsFast(who) })),
   updated: new Date().toISOString(),
   selfcheck: {
     ok: true,
@@ -123,8 +124,12 @@ export const fixtureBridge = (extra: Partial<XaBridge> = {}): XaBridge => ({
   chatCreate: vi.fn(async () => 'test-chat'), chatSay: vi.fn(async () => {}), chatStop: vi.fn(async () => {}), chatRename: vi.fn(async () => {}),
   teamSay: vi.fn(async () => {}), teamStop: vi.fn(async () => {}),
   modelsRefresh: vi.fn(async () => {}), modelsKeep: vi.fn(async () => {}), modelsAdd: vi.fn(async () => {}),
-  getSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: structuredClone(workerPolicies), networkAllowed: false })),
-  setSettings: vi.fn(async patch => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, networkAllowed: false, ...patch, workers: { ...structuredClone(workerPolicies), ...patch.workers } })),
+  getSettings: vi.fn(async () => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, workers: structuredClone(workerPolicies), vendors: structuredClone(vendorPolicies), networkAllowed: false, machinesAllowed: false })),
+  setSettings: vi.fn(async patch => ({ keepAwake: true, notifications: true, appearance: 'system' as const, openAtLogin: false, storage: { slim: true, days: 14 as const }, limits: { maxRunning: 12, quotaStop: 80 as const }, networkAllowed: false, machinesAllowed: false, ...patch, workers: { ...structuredClone(workerPolicies), ...patch.workers }, vendors: { ...structuredClone(vendorPolicies), ...patch.vendors } })),
   setNetworkAllowed: vi.fn(async () => { throw new Error('测试没有准备联网保存'); }),
+  setMachinesAllowed: vi.fn(async () => { throw new Error('测试没有准备多台电脑保存'); }),
+  machinesList: vi.fn(async () => ({ address: 'me@mac.local', machines: [], commanders: [] })), machinesPairingText: vi.fn(async () => 'xagents-pair 1 mac ssh-ed25519 AAAA'),
+  machinesCopy: vi.fn(async () => {}), machinesAdd: vi.fn(async () => { throw new Error('测试没有准备添加电脑'); }), machinesCheck: vi.fn(async () => { throw new Error('测试没有准备试连'); }),
+  machinesRemove: vi.fn(async () => {}), machinesAccept: vi.fn(async () => { throw new Error('测试没有准备配对'); }), machinesRevoke: vi.fn(async () => {}),
   onOpen: () => () => {}, getView: vi.fn(async () => fixtureView()), onView: () => () => {}, ...extra,
 });

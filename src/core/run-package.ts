@@ -10,7 +10,7 @@ import type { Command, Job } from './job.ts';
 import { jobDir, toolRoot } from './paths.ts';
 import { relativePath } from './project.ts';
 import { isolationOf } from './roster.ts';
-import { codexPermissions, sandbox } from './sandbox.ts';
+import { CODEX_OPEN_NETWORK, CODEX_OPEN_NETWORK_WINDOWS, codexPermissions, sandbox } from './sandbox.ts';
 import type { Isolated } from './sandbox.ts';
 import { command, resumeCommand } from './workers.ts';
 
@@ -44,7 +44,8 @@ function codexPolicy(value: string): CodexPolicy {
     else if (value[offset] !== '}') return fail('Codex 权限条目不完整。');
   }
   const tail = value.slice(offset);
-  if (tail !== '}}' && tail !== '},network={enabled=true}}') return fail('Codex 权限表的结尾不是平台生成的样子。');
+  // 联网那一段有三种：macOS 现在的代理写法、Windows 的写法、2026-10-18 以前 macOS 的写法（老任务续接时会读到）。
+  if (![`}}`, `}${CODEX_OPEN_NETWORK}}`, `}${CODEX_OPEN_NETWORK_WINDOWS}}`].includes(tail)) return fail('Codex 权限表的结尾不是平台生成的样子。');
   return { kind: 'codex', base: head[1], network: tail !== '}}', files };
 }
 function commandPolicy(cmd: Command): CodexPolicy {

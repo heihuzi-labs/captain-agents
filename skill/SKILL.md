@@ -18,10 +18,17 @@ description: 用派活工作台（xagents）把目标清楚的实现、修复、
 
 完整的命令和参数以 `xagents --help` 为准。
 
-- 了解情况：`xagents guide`、`status`、`inbox`、`workers`、`quota`、`profiles`、`stats`
-- 派活：`xagents project add`（登记项目）、`run`
+- 了解情况：`xagents guide`、`status`、`inbox`、`workers`、`quota`、`report`、`profiles`、`stats`
+- 项目管理与体检：`xagents project add|label|archive|unarchive|list|check`
+- 派活与跨机：`xagents run`（Mac 上打开「多台电脑」开关后可用 `--on <电脑名>` 跨机派单任务，配套 `xagents machine list|check`、`xagents fetch`）
 - 盯进度：`xagents wait`（放后台，一条等到底）、`status`（主人问起时才查）、`stop`、`collect`
-- 搭档审改小队：`xagents team`（start / status / log / say / round / stop）
-- 验收和记录：`xagents verify`、`real`、`adopt`、`drop`、`rate`、`clean`
+- 项目群聊（主力协作）：`xagents chat new|list|log|say|stop|close|clean|wait`
+- 搭档审改小队（保留命令行流程）：`xagents team start|status|log|say|round|stop`
+- 验收和记录：`xagents verify`、`real`、`adopt`、`drop`、`rate`、`clean`、`slim`
 - 主人的留言和拍板：`xagents inbox`、`reply`、`handled`
-- 隔离和模型：`xagents selfcheck`、`models`
+- 隔离、模型与接入：`xagents selfcheck`、`models [refresh]`、`intro`、`connect`、`login deepseek`
+
+## 平台与策略提示
+
+- Windows 仅支持 Codex 与借 Codex 跑的 DeepSeek（无隔离自检，使用 Codex 自带保护）；macOS 全通道可用且须通过每日隔离自检。
+- 主人可在桌面端「设置 → 选手与模型」按 AI 级总开关彻底停用某家 AI（同步跳过其后台查额度与自动查模型）或收窄模型/档位，`--force` 只跳过额度，无法绕过策略与总开关。

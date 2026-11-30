@@ -19,7 +19,7 @@
 船长派活就是把这一套固定下来的小工具：
 
 - 一条命令给每件活开一个独立的 git 副本，把题目派出去；同一道题可以同时派给几家，比比谁做得好。
-- 选手只能在自己的副本里干活，网络只通它自家的模型服务器，读不到你的密钥和别家的登录，也改不了各家 AI 的全局配置。这些限制写死在代码里，每天自检一次，没过就不让派。
+- macOS 上选手只能在自己的副本里干活，默认不联网（可由主人在设置里手动开启总开关），读不到你的密钥和别家的登录，也改不了各家 AI 的全局配置，并由每日隔离自检把关、没过就不让派；Windows 版仅支持 Codex 与借 Codex 跑的 DeepSeek，走 Codex 自带保护、不做自检：只限写本任务副本，不拦读密钥和联网。
 - 做完以后，负责人在隔离外面重新跑一遍验收，结果记在任务里，不看选手自己怎么说。
 - 每件活由负责人打分、写评语，攒多了就有了各家的档案：做完率、合格率、用时、花了多少额度。下次该派给谁，心里就有数了。
 
@@ -39,14 +39,14 @@
 <td><img src="docs/images/settings-workers.png" alt="选手与模型"><br><sub>设置：允许哪些选手和强度，同时跑几件，额度用到多少就停</sub></td>
 </tr>
 <tr>
-<td><img src="docs/images/settings-connect-dark.png" alt="接入 AI"><br><sub>一键接入：让 Claude、Codex、Grok、Cursor 都记得先用派活工作台</sub></td>
+<td><img src="docs/images/settings-connect-dark.png" alt="接入 AI"><br><sub>一键接入：让 Claude、Codex、Grok、Cursor、DeepSeek Harness 都记得先用派活工作台</sub></td>
 <td><img src="docs/images/decide.png" alt="挑一份"><br><sub>两家都做完了，你来挑用哪一份，或者都不要</sub></td>
 </tr>
 </table>
 
 ## 装起来
 
-需要一台 Mac（目前只在苹果芯片上测过），Node.js 24 以上，pnpm。另外至少装好并登录一家：[Codex](https://github.com/openai/codex)（默认用 ChatGPT 应用自带的那份，可以用 `XAGENTS_CODEX` 指到别处）、Grok 命令行 `grok`、Cursor 命令行 `cursor-agent`。想用 DeepSeek 的话，装好 Codex 后运行 `xagents login deepseek`，粘贴 DeepSeek 的 API 钥匙（按用量扣钱）。钥匙由 Codex 存在派活工作台单独的文件夹里，不影响你自己的 ChatGPT 登录。
+支持 macOS（Apple silicon 与 Intel）和 Windows x64（Windows 版仅支持 Codex 与借 Codex 跑的 DeepSeek，走 Codex 自带保护），需要 Node.js 24 以上与 pnpm。另外至少装好并登录一家：[Codex](https://github.com/openai/codex)（默认用 ChatGPT 应用自带的那份，可以用 `XAGENTS_CODEX` 指到别处）、Grok 命令行 `grok`、Cursor 命令行 `cursor-agent`。想用 DeepSeek 的话，装好 Codex 后运行 `xagents login deepseek`，粘贴 DeepSeek 的 API 钥匙（按用量扣钱）。钥匙由 Codex 存在派活工作台单独的文件夹里，不影响你自己的 ChatGPT 登录。
 
 ```sh
 git clone https://github.com/heihuzi-labs/captain-agents.git && cd captain-agents
@@ -62,21 +62,21 @@ xagents verify <任务号>
 
 `task.md` 是写给选手的题目，写清要做什么、别碰什么就行，可以参考 [docs/examples/task.md](docs/examples/task.md)。拍板、打分、清理这些后续命令，`xagents --help` 里都有。
 
-想让某个 AI 来当负责人，跟它说一句“先运行 `xagents guide`”就够了，它会读到指挥手册的精简版（必守规矩和章节目录，细节按节再取）和这台电脑现在的情况。嫌每次都要说，就运行 `xagents connect claude`（`codex`、`cursor` 同理，Grok 和 Claude 共用一份），把这句话写进它的常驻规则。给 Claude Code 用的技能在 [skill/SKILL.md](skill/SKILL.md)。
+想让某个 AI 来当负责人，跟它说一句“先运行 `xagents guide`”就够了，它会读到指挥手册的精简版（必守规矩和章节目录，细节按节再取）和这台电脑现在的情况；多选手协作可用 `xagents chat` 开项目群聊，也可在 macOS 间配对跨机派单任务。嫌每次都要说，就运行 `xagents connect claude`（`codex`、`cursor`、`dsh` 同理，Grok 和 Claude 共用一份），把这句话写进它的常驻规则。给 Claude Code / AI 助手用的技能在 [skill/SKILL.md](skill/SKILL.md)。
 
 桌面应用：
 
 ```sh
-npm run install-app      # 打包并装进“应用程序”
+npm run install-app      # 打包并装进“应用程序”（macOS）
 ```
 
 开发时也可以 `npm run build && npx electron .` 直接跑。
 
-不想从源码装，也可以直接下载打包好的应用（Mac）：到[发布页](https://github.com/heihuzi-labs/captain-agents/releases/latest)下载 `captain-agents_<版本>_macos-arm64.zip`（苹果芯片）或 `captain-agents_<版本>_macos-x64.zip`（英特尔芯片），解压后把“派活工作台”拖进“应用程序”再打开。应用带苹果的开发者签名并通过了公证，下载后可以直接打开。这样装的应用自带整套平台，不需要源码：`xagents` 命令在“设置 → 通用 → 命令行”里装；以后有新版本应用会提示，下载后重启就换好了（只连我们的下载桶和发布页，不带任何本机信息，可以在设置里关掉自动检查）。从源码用 `npm run install-app` 装的不带在线更新。
+不想从源码装，也可以直接下载打包好的应用：到[发布页](https://github.com/heihuzi-labs/captain-agents/releases/latest)下载 `captain-agents_<版本>_macos-arm64.zip`（苹果芯片 Mac）、`captain-agents_<版本>_macos-x64.zip`（英特尔芯片 Mac）或 `captain-agents_<版本>_windows-x64.exe`（Windows x64）。Mac 版带苹果开发者签名并通过公证，解压后把“派活工作台”拖进“应用程序”即可打开；应用自带整套平台，不需要源码：`xagents` 命令在“设置 → 通用 → 命令行”里装；以后有新版本应用会提示，下载后重启就换好了（只连我们的下载桶和发布页，不带任何本机信息，可以在设置里关掉自动检查）。从源码用 `npm run install-app` 装的不带在线更新。
 
 ## 设置
 
-大部分设置在应用里改：允许哪些选手、哪些推理强度、要不要用快速版、同时最多跑几件、额度用到多少就不再派。这些只能比默认更严，不能更松。
+大部分设置在应用里改：按厂家开闭某家 AI 的总开关（关掉后彻底退出派活、后台查额度和自动查模型）、调整单个模型/推理强度与快速版、设置同时最多跑几件、额度停派线，以及是否允许选手联网或开启多台 Mac 跨机派活。这些只能比默认更严，不能更松。
 
 还有两处要手写：自己的私密目录想让选手也读不到，就在 `~/.xagents/config.json` 里加 `"denyReadHome": [".my-secrets"]`（相对家目录）；某个项目里的敏感目录，登记项目时用 `--deny-read` 指定（相对仓库）。登记处默认在 `~/.xagents`，用 `XAGENTS_HOME` 可以换地方。
 

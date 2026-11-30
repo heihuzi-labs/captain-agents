@@ -3,7 +3,7 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { context, root, until, desktopView, killLeftover } from './helpers.ts';
+import { context, fixture, root, until, desktopView, killLeftover } from './helpers.ts';
 import { roster, whos, keptWhos, builtinWhos, workerDisplay, workerHandles, fastWhos, spec, specFor, loadRoster, isWho, allowedEfforts, launchModels, vendorOf, isolationOf, setModelsCatalog, loadWorkerHandles } from '../src/core/roster.ts';
 import type { DiscoveredModel, ExtraModel, Vendor, ModelsCache } from '../src/core/roster.ts';
 import { readModelsCache, refreshModels, queryModels, normalizeModels, parseCodexModels, parseTextModels } from '../src/core/models.ts';
@@ -22,9 +22,13 @@ const extra = (channel: Vendor, m: DiscoveredModel): Record<string, ExtraModel> 
   return { [s.who]: { ...m, channel, fast: s.fast ?? undefined, added: at } };
 };
 async function registry(t: TestContext, repository = false) {
-  const c = await context(t, repository), previous = process.env.XAGENTS_HOME;
-  process.env.XAGENTS_HOME = c.home; loadRoster(); setModelsCatalog(null);
-  t.after(() => { if (previous === undefined) delete process.env.XAGENTS_HOME; else process.env.XAGENTS_HOME = previous; loadRoster(); setModelsCatalog(null); });
+  const c = await context(t, repository), previous = process.env.XAGENTS_HOME, prevFake = process.env.XAGENTS_FAKE_WORKER;
+  process.env.XAGENTS_HOME = c.home; process.env.XAGENTS_FAKE_WORKER = fixture; loadRoster(); setModelsCatalog(null);
+  t.after(() => {
+    if (previous === undefined) delete process.env.XAGENTS_HOME; else process.env.XAGENTS_HOME = previous;
+    if (prevFake === undefined) delete process.env.XAGENTS_FAKE_WORKER; else process.env.XAGENTS_FAKE_WORKER = prevFake;
+    loadRoster(); setModelsCatalog(null);
+  });
   return c;
 }
 const sample = (name: string) => readFile(join(root, 'test/fixtures/quota', name), 'utf8');
@@ -413,4 +417,41 @@ test('手动添加和保留/设置并发更新不丢状态，独立进程派活�
   const observed = JSON.parse(await readFile(join(c.home, 'jobs', done.id, 'observed.json'), 'utf8'));
   assert.equal(observed.args[observed.args.indexOf('-m') + 1], 'custom-model');
   assert.deepEqual((await readdir(c.home)).filter(n => n === '.lock' || n.endsWith('.tmp')), []);
+});
+
+test('refreshModels 跳过未列出、已关 AI 和全模型停用的通道；单通道刷新保留其他通道缓存', async t => {
+  const c = await registry(t);
+  const seen: string[] = [];
+  const exec: QueryExecutor = async cmd => { seen.push(cmd.file); return query(cmd); };
+  await writeSettings({ vendors: { cursor: false } });
+  await refreshModels(exec);
+  assert.deepEqual(seen, [await import('../src/core/workers.ts').then(w => w.codexPath()), 'grok']);
+  let cached = (await readModelsCache())!;
+  assert.ok(cached.channels.codex && cached.channels.grok);
+  assert.equal(cached.channels.cursor, undefined);
+
+  // 开启 Cursor 但名下模型全部停用：全量刷新仍跳过 Cursor。
+  await writeSettings({
+    vendors: { cursor: true },
+    workers: {
+      'cursor-grok': { enabled: false, efforts: ['high'], fast: false },
+      'cursor-opus': { enabled: false, efforts: ['high'], fast: false },
+      'cursor-sonnet': { enabled: false, efforts: ['high'], fast: false },
+    },
+  });
+  seen.length = 0;
+  await refreshModels(exec);
+  assert.ok(!seen.includes('cursor-agent'));
+
+  // 单通道刷新只查 Codex 并保留已有 Grok 缓存，且不伪装刷新顶层 cache.at；对未安装通道或已关闭通道单刷直接报错。
+  const prevAt = (await readModelsCache())!.at;
+  seen.length = 0;
+  await refreshModels(exec, { channel: 'codex' });
+  assert.equal(seen.length, 1);
+  cached = (await readModelsCache())!;
+  assert.equal(cached.at, prevAt, '单通道刷新不应覆写顶层全局刷新时间');
+  assert.ok(cached.channels.grok?.models.length, '单通道刷新不应清掉已有 Grok 模型缓存');
+  await writeSettings({ vendors: { grok: false } });
+  await assert.rejects(refreshModels(exec, { channel: 'grok' }), /关掉了 Grok/);
+  await assert.rejects(refreshModels(exec, { channel: 'grok', listed: { windows: false, found: async () => false } }), /没找到/);
 });

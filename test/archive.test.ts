@@ -30,7 +30,9 @@ test('归档在派活的所有副作用前拦截：指定或推断项目、force
   assert.equal(launched.code, 0, launched.stderr);
   const [job] = await c.jobs(); assert.ok(job);
   assert.equal((await c.cli(['wait', job.id])).code, 0);
-  assert.ok((await readFile(marker, 'utf8')).trim(), '取消归档后确实走到额度查询');
+  await assert.rejects(access(marker), { code: 'ENOENT' }, '只派 Codex 时不触发 Grok/Cursor 额度查询');
+  const quota = JSON.parse(await readFile(join(c.home, 'cache/quota.json'), 'utf8')) as { providers: { icon: string }[] };
+  assert.ok(quota.providers.some(p => p.icon === 'codex'), '取消归档后确实走到 Codex 额度查询');
 });
 
 test('project list 标明归档、guide 机器情况有归档才写，看板字段随设置变化', async t => {

@@ -10,6 +10,7 @@ import { errorReason } from '../lib/errors.ts';
 import { subscribeTick } from '../lib/ticker.ts';
 import { Button, CheckChip, Chip, EmptyState, ReplyDot, SideNavLayout, WorkerIcon, WorkerIdentity, WorkerRow } from '../ui/index.ts';
 import type { Workers } from '../ui/index.ts';
+import { MachineTag } from './Board.tsx';
 import type { Open } from './Board.tsx';
 import { Dashboard } from './Dashboard.tsx';
 // 展开后每家一行：选手身份（模型、强度、用时）、负责人写给主人的结论、打的分和评语、验收状态；点身份那一行打开这家的详情。
@@ -41,7 +42,7 @@ function HistoryRow({
     ms = e.members,
     outcome = outcomeOf(e),
     checked = ms.filter(m => m.check);
-  return <div className="hrow"><button type="button" className="hsum" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}><span className="date num">{fmtTime(e.started)}</span><span className="crow htitle"><Chip tone={e.target.kind === 'chat' ? 'acc' : 'neutral'}>{e.kind}</Chip><span className="ellip">{e.title}</span>{e.target.kind === 'team' && <Chip>搭档审改</Chip>}</span><span className="right">{project && <Chip title={'项目：' + project}>{project}</Chip>}<span className="crow">{ms.map(m => <span key={m.id} className={dimmed(e, m) ? 'icon-dim' : undefined}><WorkerIdentity job={m} workers={workers} size="sm" iconOnly /></span>)}</span>{checked.length > 0 && <span>合格 {checked.filter(m => m.check?.ok).length}/{checked.length}</span>}{outcome && (outcome.dropped ? <span className="faint">{outcome.text}</span> : <Chip tone={outcome.tone}>{outcome.text}</Chip>)}</span></button>
+  return <div className="hrow"><button type="button" className="hsum" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}><span className="date num">{fmtTime(e.started)}</span><span className="crow htitle"><Chip tone={e.target.kind === 'chat' ? 'acc' : 'neutral'}>{e.kind}</Chip><span className="ellip">{e.title}</span>{e.target.kind === 'team' && <Chip>搭档审改</Chip>}<MachineTag job={e.members[0]} /></span><span className="right">{project && <Chip title={'项目：' + project}>{project}</Chip>}<span className="crow">{ms.map(m => <span key={m.id} className={dimmed(e, m) ? 'icon-dim' : undefined}><WorkerIdentity job={m} workers={workers} size="sm" iconOnly /></span>)}</span>{checked.length > 0 && <span>合格 {checked.filter(m => m.check?.ok).length}/{checked.length}</span>}{outcome && (outcome.dropped ? <span className="faint">{outcome.text}</span> : <Chip tone={outcome.tone}>{outcome.text}</Chip>)}</span></button>
   {expanded && <div className="hmembers">{ms.map(j => <HistoryMember key={j.id} job={j} workers={workers} open={open} />)}{e.target.kind === 'chat' ? <div className="hfoot"><button type="button" className="plain" onClick={() => open(e.target)}>去群里看 →</button></div> : ms.length > 1 && e.target.kind !== 'team' && <div className="hfoot"><button type="button" className="plain" onClick={() => open(e.target)}>打开这一批 →</button></div>}</div>}</div>;
 }
 export function History({

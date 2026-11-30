@@ -253,6 +253,12 @@ fieldset.settings { border: 0; margin: 0; padding: 0; min-width: 0; }
 .intro-page-lead { margin: 0 0 var(--sp-3); color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
 .connect-end { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
 .connect-rule { margin: var(--sp-3) 0 0; padding: var(--sp-3); max-height: 200px; overflow: auto; white-space: pre-wrap; font-family: inherit; font-size: var(--fs-sm); line-height: 1.6; color: var(--text); background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-md); user-select: text; }
+.machine-head-action { margin-left: auto; font-weight: normal; }
+.machine-step { display: flex; flex-direction: column; gap: var(--sp-2); }
+.machine-step + .machine-step { margin-top: var(--sp-4); }
+.machine-step-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.machine-step p, .machine-pairing { margin: 0; }
+.machine-pairing { word-break: break-all; max-height: 120px; }
 .setting-foot { margin: 0; min-height: 0; font-size: var(--fs-sm); color: var(--muted); }
 .setting-actions { display: flex; justify-content: flex-end; margin-top: var(--sp-3); }
 

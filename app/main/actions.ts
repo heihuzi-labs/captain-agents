@@ -2,9 +2,9 @@ import { checkChatOptions, cleanChatText, cleanChatTitle } from '../../src/core/
 import type { CreateChatOptions } from '../../src/core/chat.ts';
 import type { IpcMainInvokeEvent } from 'electron';
 import { safeName } from '../../src/core/paths.ts';
-import type { Settings, SettingsPatch } from '../shared/ipc.ts';
+import type { MachineCheck, MachinesInfo, Settings, SettingsPatch } from '../shared/ipc.ts';
 import { defaultColumns } from '../shared/ipc.ts';
-import { validateWorkersPatch } from '../../src/core/policy.ts';
+import { validateVendorsPatch, validateWorkersPatch } from '../../src/core/policy.ts';
 import { isAppearance, isQuotaStop, LIMIT_CAPS, slimDays } from '../../src/core/settings.ts';
 import type { Appearance, SlimDays } from '../../src/core/settings.ts';
 
@@ -78,6 +78,8 @@ export function settingsPatch(value: unknown): SettingsPatch {
       patch.limits = { maxRunning: maxRunning as number, quotaStop };
     } else if (key === 'workers') {
       patch.workers = validateWorkersPatch(v);
+    } else if (key === 'vendors') {
+      patch.vendors = validateVendorsPatch(v);
     } else if (key === 'columns') {
       if (!v || typeof v !== 'object' || Array.isArray(v) || Object.getPrototypeOf(v) !== Object.prototype) throw new Error('列颜色格式不对。');
       const columns: Record<string, string> = {};
@@ -96,12 +98,16 @@ export function settingsActions(core: {
   readSettings(): Promise<Omit<Settings, 'openAtLogin'>>;
   writeSettings(patch: Omit<SettingsPatch, 'openAtLogin'>): Promise<void>;
   setNetworkAllowed(on: unknown): Promise<void>;
+  setMachinesAllowed(on: unknown): Promise<void>;
+  // 打开多台电脑前由主进程弹系统确认框（窗口里的代码伪造不了）；主人点取消返回 false，什么都不改。
+  confirmMachines(): Promise<boolean>;
   getLogin(): boolean;
   setLogin(value: boolean): void;
   // 外观改了立刻生效（主进程给 nativeTheme 赋值、换窗口底色）；保存成功后才调用。
   setAppearance?(value: Appearance): void;
   // 自动清理的开关或天数存下之后，立刻清理一次（主进程自己排，出错自己记；这里不等结果）。
   storageChanged?(): void;
+  machinesChanged?(on: boolean): void;
 }, updated: () => Promise<void>) {
   let pending = false;
   const get = async (args: unknown[]): Promise<Settings> => {
@@ -134,7 +140,69 @@ export function settingsActions(core: {
       return await get([]);
     } finally { pending = false; }
   };
-  return { get, set, allowNetwork };
+  // 多台电脑总开关同样单独保存（核心里 Windows 上拒绝打开）。
+  const allowMachines = async (args: unknown[]) => {
+    if (args.length !== 1 || typeof args[0] !== 'boolean') throw new Error('多台电脑总开关只能是开或关。');
+    if (pending) throw new Error('设置正在保存，请稍等。');
+    pending = true;
+    try {
+      if (args[0] && !await core.confirmMachines()) return await get([]);
+      await core.setMachinesAllowed(args[0]);
+      core.machinesChanged?.(args[0]);
+      await updated();
+      return await get([]);
+    } finally { pending = false; }
+  };
+  return { get, set, allowNetwork, allowMachines };
+}
+
+// 多台电脑的桥：参数在这里先查个数和类型，名字、地址、配对文字的格式由核心再查。同一时间只做一件（连接可能要几秒）。
+type MachineHello = { name: string; version: string; machinesOn: boolean; selfcheck: { ok: boolean | null; note: string } };
+export function machinesActions(core: {
+  list(): Promise<MachinesInfo>;
+  pairingText(): Promise<string>;
+  address(): Promise<string>;
+  copy(text: string): void;
+  add(name: string, address: string): Promise<MachineHello>;
+  check(name: string): Promise<MachineHello>;
+  remove(name: string): Promise<void>;
+  accept(text: string): Promise<{ name: string }>;
+  revoke(name: string): Promise<void>;
+  // 配对前先认出配对文字里的名字（格式不对直接报错），再由主进程弹系统确认框问主人；取消返回 false。
+  pairingName(text: string): string;
+  confirmPair(name: string): Promise<boolean>;
+}, updated: () => Promise<void>) {
+  let pending = false;
+  const text = (value: unknown, label: string, max: number) => {
+    if (typeof value !== 'string' || !value || value.length > max) throw new Error(`${label}不对。`);
+    return value;
+  };
+  const once = async <T>(fn: () => Promise<T>, changed = true): Promise<T> => {
+    if (pending) throw new Error('正在处理上一件，请稍等。');
+    pending = true;
+    try { const result = await fn(); if (changed) await updated(); return result; }
+    finally { pending = false; }
+  };
+  const count = (args: unknown[], n: number) => { if (args.length !== n) throw new Error('请求参数数量不对。'); };
+  const hello = (h: MachineHello): MachineCheck => ({ name: h.name, version: h.version, machinesOn: h.machinesOn, selfcheck: { ok: h.selfcheck.ok, note: h.selfcheck.note } });
+  return {
+    list: async (args: unknown[]) => { count(args, 0); return core.list(); },
+    pairingText: async (args: unknown[]) => { count(args, 0); return core.pairingText(); },
+    copy: async (args: unknown[]) => {
+      count(args, 1);
+      if (args[0] !== 'pairing' && args[0] !== 'address') throw new Error('只能复制配对文字或这台的地址。');
+      core.copy(args[0] === 'pairing' ? await core.pairingText() : await core.address());
+    },
+    add: async (args: unknown[]) => { count(args, 2); const name = text(args[0], '电脑名', 32), address = text(args[1], '地址', 600); return once(async () => hello(await core.add(name, address))); },
+    check: async (args: unknown[]) => { count(args, 1); const name = text(args[0], '电脑名', 32); return once(async () => hello(await core.check(name)), false); },
+    remove: async (args: unknown[]) => { count(args, 1); const name = text(args[0], '电脑名', 32); return once(() => core.remove(name)); },
+    // 主人在系统确认框里点取消时回 null：什么都没改，窗口留在原处。
+    accept: async (args: unknown[]) => {
+      count(args, 1); const pairing = text(args[0], '配对文字', 1000), name = core.pairingName(pairing);
+      return once(async () => await core.confirmPair(name) ? { name: (await core.accept(pairing)).name } : null);
+    },
+    revoke: async (args: unknown[]) => { count(args, 1); const name = text(args[0], '电脑名', 32); return once(() => core.revoke(name)); },
+  };
 }
 
 // 刷新额度：同一时间只跑一次，两次之间（按上一次结束算）至少隔 gapMs。

@@ -1,8 +1,6 @@
-> 2026-10-29 更新：客户端固定入口为 `https://download.heihuzi.ai/captain-agents/stable/latest-v2.json`，实际存储由已验签的清单授权。下面东京桶的历史地址只用于旧客户端过渡。当前发布脚本使用北京桶 `heihuzi`、profile `heihuzi-cn`、region `cn-beijing`；发布后同时更新固定入口、GitHub 与东京旧入口的签名清单。未来换桶无需重新编译客户端。
-
 # 在线更新发布清单
 
-这份清单给主人和负责人使用。生成密钥和清单的脚本只读本机文件，不联网（另存到共用下载桶的那个脚本要联网，见下文）；尚未添加 GitHub Actions。清单协议、限制与状态机见 [在线更新设计](design-update.md#46-实际清单协议)。界面、第一步的完整平台打包和真实窗口验收已完成（[设计文档](design-update.md) 第 7.1 节）；正式发第一个带更新功能的版本前，还差主人生成正式密钥，以及把“真实环境检查步骤”里没跑过的几条补上。
+这份清单给主人和负责人使用。生成密钥和签清单只读本机或仓库机密；GitHub Actions 流水线（`build.yml`、`release.yml`）和苹果开发者签名/公证已接入并投入正式发版，安装包默认上传北京阿里云 OSS `oss://heihuzi/captain-agents/stable/`（`npm run update:store`）并以 GitHub Releases 作为兜底，清单协议、限制与状态机见 [在线更新设计](design-update.md#46-实际清单协议)。下文[真实环境检查步骤](#真实环境检查步骤)保留了本机测试还需补跑的检查项。
 
 ## 谁负责什么
 
@@ -45,14 +43,12 @@ npm run update:key -- /自己的离线密钥目录/update-private.pem /自己的
 
 发布脚本当前上传北京 `oss://heihuzi/captain-agents/stable/`，profile `heihuzi-cn`，region `cn-beijing`。三个平台的安装文件在版本目录中只新增、不覆盖；文件大小和 SHA-256 全部从公网复核后，才更新清单。公开的仅限安装包和已签名清单。
 
-0.3.2 是一次过渡版本：签名清单中保留东京和 GitHub 的旧客户端可用地址，并在旧东京 `captain-agents/stable/latest-v2.json` 同步同一清单。旧版会跳过不认识的北京地址，从旧来源完成这次升级。保留这些旧入口直到旧客户端不再需要，不能直接删掉。
-
 更新发布步骤：
 
 1. 流水线构建并核对三种原生安装包，产生 `latest-v2.json` 和兼容 `latest.json`。
-2. `npm run update:store` 验签后上传北京桶，完整回读。过渡版本的东京镜像也必须存在并核对；GitHub 保留同一份资产。
+2. `npm run update:store` 验签后上传北京桶，完整回读；GitHub 保留同一份资产。
 3. 固定域名在 DMIT `dmit-lax` 的 `/opt/heihuzi-download-control/captain-agents/stable/` 提供清单；备份旧清单后用临时文件加改名更新，公网回读必须逐字节一致。固定域名由 Caddy 提供，版本下载路径返回 302 到北京桶；网页 `/apps/.../files/...` 的登录检查和计数保留。
-4. 北京桶、旧东京入口和 GitHub 的 `latest-v2.json` 保持同一版本和签名。旧版 `latest.json` 继续保留在 GitHub。
+4. 北京桶、固定域名入口和 GitHub 的 `latest-v2.json` 保持同一版本和签名。旧版 `latest.json` 继续保留在 GitHub。
 5. 后续更换存储仅改发布配置、服务端跳转及重新签署的清单，无需重新构建客户端或更换公钥。固定入口的清单必须随每次发版一起更新，否则已有客户端会一直看到旧版。
 
 签名决定可信文件，HTTPS 决定传输保护；仍校验文件大小、SHA-256 和应用签名。无论来源地址如何变化，这些检查不得省略。应用下载仍不使用系统代理。
@@ -88,7 +84,7 @@ npm run update:key -- /自己的离线密钥目录/update-private.pem /自己的
 | 13 | 负责人 | 从公网实测：拿上一版应用的副本，`node test/e2e/update-real.ts <应用> <新版本号> - - - <输出目录>`；每种芯片各测一次（英特尔版在苹果芯片的 Mac 上会经 Rosetta 运行） | 原位置换成新版，和发布页上的包解出来的应用一致 |
 | 14 | 负责人 | 在本文件末尾记一条发版记录 | |
 
-第 11、12 步的命令（每种安装包一个 `--package`，完成后按上文同步固定域名及旧入口）：
+第 11、12 步的命令（每种安装包一个 `--package`，完成后按上文同步固定域名入口）：
 
 ```bash
 npm run update:store -- \

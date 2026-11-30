@@ -6,9 +6,10 @@ import type { ModelsCache } from './model-cache.ts';
 import { join } from 'node:path';
 import { paths } from './paths.ts';
 import { readOptional, withLock, writeJson } from './fsx.ts';
-import { effectiveWorkers, validateWorkersPatch } from './policy.ts';
-import type { WorkersPolicy } from './policy.ts';
+import { defaultVendors, effectiveVendors, effectiveWorkers, isWorkerActive, validateVendorsPatch, validateWorkersPatch } from './policy.ts';
+import type { VendorsPolicy, WorkersPolicy } from './policy.ts';
 import { relativePath } from './project.ts';
+import { isWindows } from './platform.ts';
 
 // 外观：跟随系统、浅色、深色；缺省或写坏了都按跟随系统。
 export const appearances = ['system', 'light', 'dark'] as const;
@@ -19,8 +20,8 @@ const PROJECT_NAME = /^[\p{L}\p{N}_-]+$/u;
 const isArchived = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 200
   && value.every(n => typeof n === 'string' && n.length <= 64 && n !== '.' && n !== '..' && PROJECT_NAME.test(n));
 const tidyArchived = (names: string[]) => [...new Set(names)].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-export type Settings = { keepAwake: boolean; notifications: boolean; appearance: Appearance; storage: Storage; limits: Limits; archivedProjects: string[]; columns?: Record<string, string>; workers: WorkersPolicy; networkAllowed: boolean; models: ModelsConfig };
-export type SettingsPatch = Partial<Omit<Settings, 'workers' | 'networkAllowed' | 'models'>> & { workers?: WorkersPolicy };
+export type Settings = { keepAwake: boolean; notifications: boolean; appearance: Appearance; storage: Storage; limits: Limits; archivedProjects: string[]; columns?: Record<string, string>; workers: WorkersPolicy; vendors: VendorsPolicy; networkAllowed: boolean; machinesAllowed: boolean; models: ModelsConfig };
+export type SettingsPatch = Partial<Omit<Settings, 'workers' | 'vendors' | 'networkAllowed' | 'machinesAllowed' | 'models'>> & { workers?: WorkersPolicy; vendors?: Partial<VendorsPolicy> };
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const columns = (value: unknown): value is Record<string, string> => object(value) && Object.values(value).every(v => typeof v === 'string');
 // 派活限制只由主人在桌面应用里修改；同时最多跑不能超过 LIMIT_CAPS。
@@ -52,6 +53,10 @@ function settings(config: Record<string, unknown>): Settings {
   const models = effectiveModels(config.models);
   loadRoster(models.extra, models.dropped);
   const colors = config.columns ?? (object(config.board) ? config.board.columns : undefined);
+  let workers = effectiveWorkers(config.workers);
+  let vendorsPolicy = effectiveVendors(config.vendors);
+  if (!keptWhos.some(who => isWorkerActive(workers, vendorsPolicy, who))) vendorsPolicy = defaultVendors();
+  if (!keptWhos.some(who => isWorkerActive(workers, vendorsPolicy, who))) workers = effectiveWorkers(undefined);
   return {
     keepAwake: typeof config.keepAwake === 'boolean' ? config.keepAwake : true,
     notifications: typeof config.notifications === 'boolean' ? config.notifications : true,
@@ -59,9 +64,11 @@ function settings(config: Record<string, unknown>): Settings {
     storage: isStorage(config.storage) ? config.storage : { slim: true, days: 14 },
     limits: isLimits(config.limits) ? config.limits : { ...defaultLimits },
     archivedProjects: isArchived(config.archivedProjects) ? tidyArchived(config.archivedProjects) : [],
-    workers: effectiveWorkers(config.workers), models,
+    workers, vendors: vendorsPolicy, models,
     // 联网总开关：缺省或写坏了都按关，旧的项目 network 字段忽略。
     networkAllowed: config.networkAllowed === true,
+    // 多台电脑总开关（docs/design-machines.md 第 3 节）：缺省或写坏了都按关。
+    machinesAllowed: !isWindows && config.machinesAllowed === true,
     ...(columns(colors) ? { columns: colors } : {}),
   };
 }
@@ -94,20 +101,23 @@ export async function writeSettings(update: SettingsPatch | ((current: Settings)
     const patch = typeof update === 'function' ? update(structuredClone(current)) : update;
     if (object(patch) && Object.hasOwn(patch, 'autoUpdateCheck')) throw new Error('自动检查更新不能通过普通设置补丁修改，请使用专门的开关。');
     if (object(patch) && (Object.hasOwn(patch, 'network') || Object.hasOwn(patch, 'networkAllowed'))) throw new Error('联网不能通过普通设置补丁修改，请使用桌面应用的联网总开关。');
+    if (object(patch) && Object.hasOwn(patch, 'machinesAllowed')) throw new Error('多台电脑不能通过普通设置补丁修改，请使用桌面应用里多台电脑的总开关。');
     if (!object(patch) || Object.entries(patch).some(([key, value]) =>
-      key === 'workers' ? false : key === 'columns' ? !columns(value) : key === 'appearance' ? !isAppearance(value) : key === 'storage' ? !isStorage(value) : key === 'limits' ? !isLimits(value) : key === 'archivedProjects' ? !isArchived(value) : !['keepAwake', 'notifications'].includes(key) || typeof value !== 'boolean')) {
+      key === 'workers' || key === 'vendors' ? false : key === 'columns' ? !columns(value) : key === 'appearance' ? !isAppearance(value) : key === 'storage' ? !isStorage(value) : key === 'limits' ? !isLimits(value) : key === 'archivedProjects' ? !isArchived(value) : !['keepAwake', 'notifications'].includes(key) || typeof value !== 'boolean')) {
       throw new Error(`设置不合法：防休眠和通知须为开或关，外观须为跟随系统、浅色或深色，自动清理须为开或关、天数只能 7、14、30，同时最多跑 1–${LIMIT_CAPS.maxRunning} 件、额度停派线只能 50%、60%、70%、80%、90%、不设限，归档项目须为项目名列表，列颜色须为文字映射。`);
     }
     const workersPatch = Object.hasOwn(patch, 'workers') ? validateWorkersPatch(patch.workers) : {};
+    const vendorsPatch = Object.hasOwn(patch, 'vendors') ? validateVendorsPatch(patch.vendors) : {};
     const workers = { ...current.workers, ...workersPatch };
-    if (!keptWhos.some(who => workers[who]?.enabled)) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
-    if (Object.keys(workersPatch).length) {
+    const nextVendors: VendorsPolicy = { ...current.vendors, ...vendorsPatch };
+    if (!keptWhos.some(who => isWorkerActive(workers, nextVendors, who))) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
+    if (Object.keys(workersPatch).length || Object.keys(vendorsPatch).length) {
       const listed = await listedProviders(), available = keptWhos.filter(who => listedWho(listed, who));
-      if (available.length && !available.some(who => workers[who]?.enabled)) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
+      if (available.length && !available.some(who => isWorkerActive(workers, nextVendors, who))) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
     }
     const archived = patch.archivedProjects ? { archivedProjects: tidyArchived(patch.archivedProjects) } : {};
     const { network: _network, ...retained } = config;
-    await writeJson(join(paths().home, 'config.json'), { ...retained, ...current, ...patch, ...archived, workers });
+    await writeJson(join(paths().home, 'config.json'), { ...retained, ...current, ...patch, ...archived, workers, vendors: nextVendors });
   });
 }
 
@@ -120,6 +130,19 @@ export async function setNetworkAllowed(on: unknown): Promise<void> {
     await writeJson(join(paths().home, 'config.json'), { ...retained, networkAllowed: on });
   });
 }
+
+// 多台电脑总开关也只能走这里（桥上单独一个函数）：打开等于给负责人多一项能力（指挥另一台电脑），只有主人能拍板。
+// 第一版只做 Mac 指挥 Mac（设计稿第 7 节）：Windows 上打不开，读出来也一律按关。
+export const MACHINES_WINDOWS = '多台电脑第一版只支持两台 Mac 之间派活，Windows 暂不支持。';
+export async function setMachinesAllowed(on: unknown, windows = isWindows): Promise<void> {
+  if (typeof on !== 'boolean') throw new Error('多台电脑总开关只能是开或关。');
+  if (on && windows) throw new Error(MACHINES_WINDOWS);
+  await withLock(paths().home, async () => {
+    const config = await readConfig();
+    await writeJson(join(paths().home, 'config.json'), { ...config, machinesAllowed: on });
+  });
+}
+export const readMachinesAllowed = async (windows = isWindows): Promise<boolean> => !windows && (await readConfig()).machinesAllowed === true;
 
 // 在线更新独立于选手联网权限；普通设置补丁没有这个字段，也不能修改它。
 export async function readAutoUpdateCheck(): Promise<boolean> {
@@ -243,7 +266,20 @@ export async function keepModels(channelValue: unknown, modelValues: unknown, dr
       if (chosen.includes(who)) dropped.delete(who); else dropped.add(who);
     }
     for (const who of chosen) dropped.delete(who);
-    if (![...whos, ...chosen].some(who => !dropped.has(who))) throw new Error('至少保留一位选手，请先保留另一位。');
+    const remaining = [...new Set([...whos, ...chosen])].filter(who => !dropped.has(who));
+    if (!remaining.length) throw new Error('至少保留一位选手，请先保留另一位。');
+    const active = (who: string) => {
+      const vendor = Object.hasOwn(extra, who) ? extra[who].channel : vendorOf(who);
+      return current.vendors[vendor] !== false && (current.workers[who]?.enabled ?? true);
+    };
+    if (!remaining.some(active)) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
+    const listed = await listedProviders();
+    const hadAvailable = keptWhos.some(who => listedWho(listed, who));
+    const available = remaining.filter(who => {
+      const vendor = Object.hasOwn(extra, who) ? extra[who].channel : vendorOf(who);
+      return listed.some(p => p.icon === (vendor === 'deepseek' ? 'codex' : vendor) && p.reason === null);
+    });
+    if (hadAvailable && !available.some(active)) throw new Error('至少要有一位选手开着，请先打开另一位选手。');
     const next: ModelsConfig = { extra, dropped: [...dropped], seen: { ...current.models.seen,
       [channel]: channel === 'deepseek' ? whos.filter(w => vendorOf(w) === channel).map(w => spec(w).model) : latest.map(m => m.model) } };
     await writeJson(join(paths().home, 'config.json'), { ...config, models: next });
